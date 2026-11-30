@@ -97,12 +97,16 @@ jobs:
           git add packages/server/pi-versions.json
           git commit -m "已测 pi 名单加入 $LINE（$VERSION）"
           git push origin "$branch"
+          # GITHUB_TOKEN 开的 PR 不会正常触发 pull_request 的 CI，先在该分支上手动触发一次，把运行链接写进 PR。
+          ci_url="$(gh workflow run ci.yml --ref "$branch" | grep -o 'https://[^ ]*/actions/runs/[0-9]*' | head -n1 || true)"
+          ci_url="${ci_url:-$GITHUB_SERVER_URL/$GH_REPO/actions/workflows/ci.yml?query=branch%3A$branch}"
           body="定时跟踪用 pi $VERSION 在三平台跑完全量测试并通过，把 \`\"$LINE\": \"$VERSION\"\` 加进已测名单 \`packages/server/pi-versions.json\`。合并后普通 CI 的矩阵按名单改测最旧和最新的版本，pi-pane 不再对 $LINE.x 显示“未测过”。
 
-          - 测试运行：$RUN_URL
-          - 本 PR 由 \`GITHUB_TOKEN\` 创建，不会自动触发 \`pull_request\` 的 CI；workflow 已在本分支上手动触发一次 CI，结果见下方检查。"
+          - 定时跟踪的测试运行：$RUN_URL
+          - 本分支的 CI：$ci_url
+
+          本 PR 由 \`GITHUB_TOKEN\` 创建。上面手动触发的 CI 挂在分支的提交上，不显示在 PR 的检查列表里；PR 页面上等待批准的 CI 运行可以批准后再跑一次，结果会显示在检查列表中。"
           gh pr create --base "$BASE" --head "$branch" --title "已测 pi 名单加入 $LINE（$VERSION）" --body "$body"
-          gh workflow run ci.yml --ref "$branch"
       - name: 开 issue 或追加评论
         if: needs.test.result == 'failure'
         run: |
