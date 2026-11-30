@@ -48,9 +48,13 @@ test("A resume 到已只读订阅的 B：复用目标模型并保留订阅、客
   const first = await control(server, token, await open(server, token, f), { type: "prompt", message: "源会话" }); assert.equal(first.code, 200); assert.equal(first.value.status, "accepted", JSON.stringify(first));
   const a = await until(async () => { const s = await snapshot(server, token, first.value.snapshot.ref.id); return s.status === "idle" && s; });
   const switching = await control(server, token, a, { type: "prompt", message: "/pane-test-resume " + file }); assert.equal(switching.code, 200, JSON.stringify(switching));
-  await until(() => connection.messages.find(m => m.ref?.id === b.ref.id && m.event?.type === "resync"));
+  // pi 恢复 B 时先写入 model_change 等条目，再报告就绪并重绑定。只读的 B 由文件轮询监视，轮询落在两者之间时会先按磁盘内容重置一次，
+  // 发出仍为只读的 resync。因此等快照不再是只读（重绑定完成），再核对订阅收到了重绑定后 epoch 的 resync。
+  // readonly 是快照的必填字段，等到后仍须严格等于 false，缺字段也算失败。
+  const rebound = await until(async () => { const s = await snapshot(server, token, b.ref.id); return s.readonly !== true && s; });
+  assert.equal(rebound.readonly, false); assert.notEqual(rebound.cursor.epoch, b.cursor.epoch);
+  await until(() => connection.messages.find(m => m.ref?.id === b.ref.id && m.event?.type === "resync" && m.cursor.epoch === rebound.cursor.epoch));
   assert.equal(server.sessions.records.get(b.ref.id), target); assert.equal(target.model, model); assert.equal(target.clients, 1); assert.equal(target.holds.size, 1); assert.ok(target.lastActive >= active);
-  const rebound = await snapshot(server, token, b.ref.id); assert.notEqual(rebound.cursor.epoch, b.cursor.epoch); assert.equal(rebound.readonly, false);
   const stale = await control(server, token, b, { type: "prompt", message: "旧目标 epoch" }); assert.equal(stale.code, 409); assert.equal(stale.value.error, "epochChanged");
   await server.sessions.reclaim(); assert.equal(target.handle.acceptingInput, true);
   const sent = await control(server, token, rebound, { type: "prompt", message: "目标后续输出" }); assert.equal(sent.code, 200, JSON.stringify(sent));
