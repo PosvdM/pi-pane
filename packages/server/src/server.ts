@@ -6,7 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { WebSocket, WebSocketServer } from "ws";
 import busboy from "busboy";
-import { acquireInstanceLock, ensurePrivateDir, locatePi, type HeldLock } from "pi-hostkit";
+import { acquireInstanceLock, ensurePrivateDir, locatePi, type HeldLock, type PiInstall, type PiRulesCheck } from "pi-hostkit";
 import { negotiateProtocol, type StreamCursor } from "@pi-pane/plugin-api";
 import { AuthStore, checkOrigin } from "./auth.js";
 import { AssetStore, MAX_IMAGE_BYTES } from "./assets.js";
@@ -23,13 +23,15 @@ import { NOT_PLUGIN_ROUTE, pluginHttp } from "./plugins/http.js";
 import { MainTree } from "./plugins/main-tree.js";
 import { toMainTreeRow } from "./session-catalog.js";
 import { isForbiddenPort, listenAvoidingForbidden } from "./ports.js";
-import { assessPi, loadTestedPiVersions, PANE_BANNER_SOURCE, piVersionBanner, type PiVersionStatus, type TestedPiVersions } from "./pi-version.js";
+import { assessPi, loadTestedPiVersions, PANE_BANNER_SOURCE, piVersionBanner, verifyPiRules, withRules, type PiVersionStatus, type TestedPiVersions } from "./pi-version.js";
 
 export interface PaneServerOptions extends Partial<Omit<SessionManagerOptions, "pi" | "bridgeUrl" | "instanceId" | "extensionPath">> {
   home: string; piPath?: string; port?: number; agentDir?: string; extensionPath?: string; webRoot?: string;
   plugins?: string[]; pluginTimeoutMs?: number;
   /** 已测名单；省略时读 packages/server/pi-versions.json。测试用它模拟“未测过”。 */
   testedPiVersions?: TestedPiVersions;
+  /** 未测过时的规则核对；省略时用 hostkit 的 `checkPiRules`。测试用它控制核对的结果和完成时间。 */
+  piRulesCheck?: (install: PiInstall) => Promise<PiRulesCheck>;
 }
 interface Client {
   ws: WebSocket; id: string; credential?: string; state: "pending" | "authed" | "closed";
@@ -79,7 +81,13 @@ export class PaneServer {
   private readonly wss = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024, perMessageDeflate: false });
   private readonly upgrades = new Set<Duplex>(); private stopping = false;
   private readonly clients = new Set<Client>(); private port = 0; private lock?: HeldLock; private sweep?: ReturnType<typeof setInterval>; private closePromise?: Promise<void>;
-  private constructor(private readonly options: PaneServerOptions, private readonly store: PiStore, readonly piStatus: PiVersionStatus) {
+  private piState: PiVersionStatus; private piRulesDone: Promise<PiVersionStatus>;
+  /** 当前的 pi 版本状态；未测过时，后台核对结束后带上 rules。 */
+  get piStatus(): PiVersionStatus { return this.piState; }
+  /** 后台核对结束后的 pi 版本状态，不会 reject；已测过时立即得到当前状态。 */
+  get piRulesChecked(): Promise<PiVersionStatus> { return this.piRulesDone; }
+  private constructor(private readonly options: PaneServerOptions, private readonly store: PiStore, piStatus: PiVersionStatus) {
+    this.piState = piStatus; this.piRulesDone = Promise.resolve(piStatus);
     this.assets = new AssetStore(options.home);
     this.trust = new TrustDecisions(store, () => [...this.clients].some((c) => c.state === "authed"), (request) => this.broadcast({ type: "project_trust", request }), 55000, (id) => this.broadcast({ type: "project_trust_resolved", id }));
     this.sessions = new Sessions(this.assets, store, this.trust, this.broker, {
@@ -110,7 +118,9 @@ export class PaneServer {
     assert(port === 0 || !isForbiddenPort(port), "forbiddenPort", `浏览器会拒绝访问端口 ${port}，请更换端口`);
     await ensurePrivateDir(options.home);
     const pi = await locatePi(options.piPath ? { piPath: options.piPath } : {});
-    const piStatus = await assessPi(pi, options.testedPiVersions ?? loadTestedPiVersions());
+    const piStatus = assessPi(pi, options.testedPiVersions ?? loadTestedPiVersions());
+    // 未测过时的规则核对可能要等 hostkit 的子进程，放到后台，不推迟取实例锁、恢复会话和监听端口。
+    const rules = piStatus.tested ? undefined : verifyPiRules(pi, options.piRulesCheck);
     const home = options.env?.HOME ?? process.env.HOME ?? process.env.USERPROFILE ?? "";
     const agentDir = options.agentDir ?? options.env?.PI_CODING_AGENT_DIR ?? process.env.PI_CODING_AGENT_DIR ?? path.join(home, ".pi/agent");
     const server = new PaneServer(options, new PiStore(pi, agentDir, path.join(options.home, "tmp"), options.env ?? process.env), piStatus);
@@ -120,7 +130,9 @@ export class PaneServer {
       if (options.plugins?.length) await server.sessions.refreshCatalog();
       await server.plugins.start();
       // 未测过的提示放进横幅，沿用登录和重连时的 banners 帧；不持久化，每次启动按当时的 pi 重新判断。
-      const banner = piVersionBanner(piStatus); if (banner) server.plugins.banners.set(PANE_BANNER_SOURCE, banner);
+      // 横幅在插件宿主载入持久横幅之后设置，先写明正在核对，核对结束后替换。
+      server.showPiStatus();
+      if (rules) server.piRulesDone = rules.then((result) => server.applyPiRules(result));
       server.port = await listenAvoidingForbidden(server.http, "127.0.0.1", port);
       // 驱动延迟到第一次发送才启动，监听端口确定后设置回连地址。
       server.sessions.setBridgeUrl(server.origin);
@@ -133,6 +145,18 @@ export class PaneServer {
     } catch (error) { await server.close().catch(() => {}); throw error; }
   }
   get origin(): string { return `http://127.0.0.1:${this.port}`; }
+  private showPiStatus(): void {
+    const banner = piVersionBanner(this.piState); if (banner) this.plugins.banners.set(PANE_BANNER_SOURCE, banner);
+  }
+  /** 记下后台核对的结果并更新横幅；服务端已在关闭时不再广播。更新失败只记日志，不影响服务运行。 */
+  private applyPiRules(rules: PiRulesCheck): PiVersionStatus {
+    this.piState = withRules(this.piState, rules);
+    if (!this.stopping) {
+      try { this.showPiStatus(); }
+      catch (error) { console.error("更新 pi 版本横幅失败：", error); }
+    }
+    return this.piState;
+  }
   private headers(res: ServerResponse): void {
     res.setHeader("Cache-Control", "no-store"); res.setHeader("X-Content-Type-Options", "nosniff"); res.setHeader("Referrer-Policy", "no-referrer");
     res.setHeader("Content-Security-Policy", `default-src 'self'; script-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'; img-src 'self' blob: data:; connect-src 'self' ws://127.0.0.1:${this.port}`);
