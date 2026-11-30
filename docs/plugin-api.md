@@ -827,7 +827,7 @@ export interface PaneBanner {
 
 /** 发给浏览器的横幅状态 */
 export interface BannerState extends PaneBanner {
-  source: string;                // 设置它的插件 id
+  source: string;                // 设置它的插件 id；pi-pane 自己的横幅为 "pane"
   sourceUnavailable: boolean;    // 来源插件未加载、初始化失败、停用或卸载
 }
 ```
@@ -839,6 +839,7 @@ export interface BannerState extends PaneBanner {
 - **来源插件已从配置中移除**：`config.json` 的 `plugins` 里已没有该插件时，它留下的 persistent 横幅不会再有人清除。设置页列出这些横幅，已登录的浏览器可以手动移除：需要二次确认，服务端把移除的横幅内容、时间和发起的标签页写入日志。插件仍在配置里、只是停用或加载失败时，不允许手动移除。
 - **非 persistent 横幅**：只在服务端内存里。pi-pane 重启后消失；来源插件停用或卸载时随之移除。
 - **动作**：`actions` 复用“动作”一节的 `ActionSpec` 和 `actions.invoke`，点击流程、确认、表单和幂等规则相同。动作执行成功不会自动移除横幅，由插件在状态恢复后自己调用 `clearBanner`。
+- pi-pane 自己也用横幅显示需要持续提示的状态，`source` 为 `pane`（插件 id 的保留名），例如 pi 版本未测过的提示（见 [architecture.md](architecture.md#pi-版本与定位)）。这类横幅不持久化，没有动作，插件不能设置或清除。
 - `title` 按纯文本、`body` 按 [architecture.md](architecture.md#渲染与资源安全) 的规则渲染。
 - `banners.json` 同样可以被同一系统用户下的程序删除，见 [architecture.md](architecture.md#剩余风险)。
 
