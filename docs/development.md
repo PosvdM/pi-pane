@@ -308,7 +308,7 @@ M1 固定单张 4 MiB、每条最多 10 张且合计 12 MiB。Windows 本机一�
 
 `pi-latest.yml` 每天 UTC 03:23 运行一次（也可手动触发，输入 `version` 可指定版本）：取 npm 上 pi 的最新正式版，调用 `ci.yml` 在三平台跑全量测试。
 
-- 通过且次版本线不在名单里：推送分支 `pi-tested/<次版本线>`，对运行所在的分支（定时运行时为 main）开 PR，再用 `workflow_dispatch` 在该分支上触发一次 `ci.yml`，因为 `GITHUB_TOKEN` 开的 PR 不会触发 `pull_request`。该分支已有打开的 PR 时不重复开；分支存在但 PR 已关闭时只给出警告，需要重新开 PR 时先删除该分支。
+- 通过且次版本线不在名单里：推送分支 `pi-tested/<次版本线>`，对运行所在的分支（定时运行时为 main）开 PR，并用 `workflow_dispatch` 在该分支上触发一次 `ci.yml`，运行链接写在 PR 正文里。`GITHUB_TOKEN` 开的 PR 不会直接运行 `pull_request` 的 CI：GitHub 会创建一条等待批准（`action_required`）的运行，维护者在 PR 页面批准后才跑，结果显示在 PR 的检查列表里；手动触发的那次运行只挂在提交上，不显示在 PR 的检查列表里。该分支已有打开的 PR 时不重复开；分支存在但 PR 已关闭时只给出警告，需要重新开 PR 时先删除该分支。
 - 失败：开 issue“pi <版本> 全量测试未通过”；同标题的 issue 未关闭时追加评论。测试被取消时两者都不做。
 - 权限只在开 PR 和 issue 的任务上提升（`contents`、`pull-requests`、`issues`、`actions` 写权限），测试任务只有 `contents: read`。开 PR 需要仓库设置里打开“Allow GitHub Actions to create and approve pull requests”。
 - 定时任务只在默认分支运行；公开仓库 60 天没有提交时 GitHub 会自动停用它，需要在 Actions 页面重新启用。Linux auto 启动用户 systemd 实例并要求 cgroup 支持。其他平台的停止保证以 StopReport.coverage 为准；snapshot_visible 只覆盖快照见过的进程，空 leftovers 不能证明整棵进程树没有残留。
