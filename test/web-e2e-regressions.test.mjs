@@ -20,6 +20,22 @@ const latch = () => {
   return { promise, release };
 };
 
+/**
+ * 扣住会话快照的屏障。页面对同一会话已有快照重取在途时，新的 resync 并入这次重取，不再发请求；
+ * 若服务端在 resync 之后才处理这次重取，它取到的快照已包含 resync，页面之后也不会再取。
+ * 因此在创建会话前就拦截页面的全部快照请求，响应取回后再判断：arm 之后由服务端返回的目标会话快照一律扣住，
+ * 不论它由哪次 resync 触发。arm 必须与发出 resync 位于同一段同步代码中。
+ */
+async function snapshotBarrier(page) {
+  const gate = latch(); let target; let captured = false;
+  await page.route("**/api/sessions/*/snapshot", async route => {
+    const response = await route.fetch();
+    if (target && route.request().url().endsWith(`/api/sessions/${target}/snapshot`)) { captured = true; await gate.promise; }
+    await route.fulfill({ response });
+  });
+  return { arm(id) { target = id; }, get captured() { return captured; }, release: gate.release };
+}
+
 async function opened(page, view) {
   await page.waitForFunction(id => document.querySelector('[data-testid="chat"]')?.dataset.sessionId === id, view.ref.id);
   await byId(page, "composer").waitFor();
@@ -366,56 +382,46 @@ test("R7 Chrome 已持久化助手条目的工具卡片显示第二次等长 par
 test("R9 Chrome 返回同一会话的新导航不受旧快照屏障影响", { timeout: 90_000 }, async t => {
   const s = await setup(t, replyScript("新导航的完整回复")); if (!s) return;
   const { page } = s;
+  const barrier = await snapshotBarrier(page);
   const b = await create(s, "导航代次乙");
   const a = await create(s, "导航代次甲");
   const other = await secondTab(s);
-  const gate = latch(); let captured = false;
-  const pattern = `**/api/sessions/${a.ref.id}/snapshot`;
-  await page.route(pattern, async route => {
-    const response = await route.fetch(); captured = true;
-    await gate.promise; await route.fulfill({ response });
-  });
   try {
-    s.server.sessions.records.get(a.ref.id).model.emit({ type: "resync" });
-    await until(() => captured);
+    barrier.arm(a.ref.id); s.server.sessions.records.get(a.ref.id).model.emit({ type: "resync" });
+    await until(() => barrier.captured);
     await choose(page, b); await choose(page, a);
     await send(other, "返回同一会话后产生的消息");
     await idle(s, other);
     await page.waitForFunction(() => [...document.querySelectorAll('[data-testid="user-message"]')].some(el => el.textContent === "返回同一会话后产生的消息"), null, { timeout: 5000 });
     await page.waitForFunction(() => document.querySelectorAll('[data-testid="assistant-message"]').length === 2 && !document.querySelector('[data-testid="streaming"]'));
     const delivered = page.waitForResponse(response => response.url().endsWith(`/api/sessions/${a.ref.id}/snapshot`));
-    gate.release(); await (await delivered).finished(); await renderSettled(page);
+    barrier.release(); await (await delivered).finished(); await renderSettled(page);
     assert.equal(await byId(page, "chat").getAttribute("data-session-id"), a.ref.id);
     assert.deepEqual((await byId(page, "assistant-message").allTextContents()).map(text => text.trim()), ["新导航的完整回复", "新导航的完整回复"]);
-  } finally { gate.release(); await page.unrouteAll({ behavior: "wait" }); }
+  } finally { barrier.release(); await page.unrouteAll({ behavior: "wait" }); }
 });
 
 test("R9 Chrome 旧会话快照挂起期间，新导航仍收到另一会话的最终事件", { timeout: 90_000 }, async t => {
   const s = await setup(t, replyScript("屏障外的完整回复")); if (!s) return;
   const { page } = s;
+  const barrier = await snapshotBarrier(page);
   const b = await create(s, "屏障会话乙");
   const a = await create(s, "屏障会话甲");
   const other = await secondTab(s); await choose(other, b);
-  const gate = latch(); let captured = false;
-  const pattern = `**/api/sessions/${a.ref.id}/snapshot`;
-  await page.route(pattern, async route => {
-    const response = await route.fetch(); captured = true;
-    await gate.promise; await route.fulfill({ response });
-  });
   try {
-    s.server.sessions.records.get(a.ref.id).model.emit({ type: "resync" });
-    await until(() => captured);
+    barrier.arm(a.ref.id); s.server.sessions.records.get(a.ref.id).model.emit({ type: "resync" });
+    await until(() => barrier.captured);
     await choose(page, b);
     await send(other, "旧屏障期间的新消息");
     const view = await idle(s, other);
     await page.waitForFunction(() => [...document.querySelectorAll('[data-testid="user-message"]')].some(el => el.textContent === "旧屏障期间的新消息"));
     await page.waitForFunction(() => document.querySelectorAll('[data-testid="assistant-message"]').length === 2 && !document.querySelector('[data-testid="streaming"]'));
     const delivered = page.waitForResponse(response => response.url().endsWith(`/api/sessions/${a.ref.id}/snapshot`));
-    gate.release(); await (await delivered).finished(); await renderSettled(page);
+    barrier.release(); await (await delivered).finished(); await renderSettled(page);
     assert.equal(await byId(page, "chat").getAttribute("data-session-id"), b.ref.id);
     assert.equal(await byId(page, "session-title").textContent(), "屏障会话乙");
     const disk = (await readSession(view.sessionFile)).entries.filter(entry => entry.message?.role === "assistant").map(entry => entry.message.content.map(block => block.text ?? "").join(""));
     assert.deepEqual((await byId(page, "assistant-message").allTextContents()).map(text => text.trim()), disk);
     assert.equal(disk.length, 2);
-  } finally { gate.release(); await page.unrouteAll({ behavior: "wait" }); }
+  } finally { barrier.release(); await page.unrouteAll({ behavior: "wait" }); }
 });
