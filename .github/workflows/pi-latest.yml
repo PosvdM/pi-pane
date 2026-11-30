@@ -1,0 +1,120 @@
+name: 跟踪 pi 最新版
+
+# 每天用 npm 上 pi 的最新正式版在三平台跑一次全量测试：
+# 通过且它的次版本线不在已测名单里时，开 PR 把它加进名单；失败时开 issue（同标题的 issue 未关闭时追加评论）。
+# 开 PR 需要仓库设置里打开“Allow GitHub Actions to create and approve pull requests”。
+
+on:
+  schedule:
+    - cron: "23 3 * * *"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 要测试的 pi 版本（x.y.z）；留空时取 npm 上的最新正式版
+        type: string
+        required: false
+
+permissions: {}
+
+concurrency:
+  group: pi-latest-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  latest:
+    name: 确定 pi 版本
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.pick.outputs.version }}
+      line: ${{ steps.pick.outputs.line }}
+      listed: ${{ steps.pick.outputs.listed }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - id: pick
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          version="${INPUT_VERSION:-$(npm view @earendil-works/pi-coding-agent dist-tags.latest)}"
+          node .github/scripts/pi-versions.mjs check "$version" > check.txt
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          cat check.txt >> "$GITHUB_OUTPUT"
+          cat "$GITHUB_OUTPUT"
+
+  test:
+    name: 全量测试
+    needs: latest
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+    with:
+      pi: '["${{ needs.latest.outputs.version }}"]'
+
+  report:
+    name: 开 PR 或 issue
+    needs: [latest, test]
+    # 测试被取消或没有运行时不开 PR 也不开 issue。
+    if: always() && needs.latest.result == 'success' && (needs.test.result == 'success' || needs.test.result == 'failure')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.latest.outputs.version }}
+      LINE: ${{ needs.latest.outputs.line }}
+      BASE: ${{ github.ref_name }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - name: 已在名单中
+        if: needs.test.result == 'success' && needs.latest.outputs.listed == 'true'
+        run: echo "pi $VERSION 通过，次版本线 $LINE 已在名单中，无需改动。"
+      - uses: actions/checkout@v4
+        if: needs.test.result == 'success' && needs.latest.outputs.listed == 'false'
+      - name: 开 PR 把版本加进已测名单
+        if: needs.test.result == 'success' && needs.latest.outputs.listed == 'false'
+        run: |
+          branch="pi-tested/$LINE"
+          if [ -n "$(gh pr list --head "$branch" --state open --json number --jq '.[].number')" ]; then
+            echo "已有加入 $LINE 的 PR，不重复开。"
+            exit 0
+          fi
+          if git ls-remote --exit-code --heads origin "$branch" > /dev/null; then
+            echo "::warning::分支 $branch 已存在，但没有打开的 PR；需要重新开 PR 时先删除该分支。"
+            exit 0
+          fi
+          node .github/scripts/pi-versions.mjs add "$VERSION"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898283+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$branch"
+          git add packages/server/pi-versions.json
+          git commit -m "已测 pi 名单加入 $LINE（$VERSION）"
+          git push origin "$branch"
+          body="定时跟踪用 pi $VERSION 在三平台跑完全量测试并通过，把 \`\"$LINE\": \"$VERSION\"\` 加进已测名单 \`packages/server/pi-versions.json\`。合并后普通 CI 的矩阵按名单改测最旧和最新的版本，pi-pane 不再对 $LINE.x 显示“未测过”。
+
+          - 测试运行：$RUN_URL
+          - 本 PR 由 \`GITHUB_TOKEN\` 创建，不会自动触发 \`pull_request\` 的 CI；workflow 已在本分支上手动触发一次 CI，结果见下方检查。"
+          gh pr create --base "$BASE" --head "$branch" --title "已测 pi 名单加入 $LINE（$VERSION）" --body "$body"
+          gh workflow run ci.yml --ref "$branch"
+      - name: 开 issue 或追加评论
+        if: needs.test.result == 'failure'
+        run: |
+          export TITLE="pi $VERSION 全量测试未通过"
+          number="$(gh issue list --state open --limit 500 --json number,title --jq '[.[] | select(.title == env.TITLE)][0].number // empty')"
+          if [ -n "$number" ]; then
+            gh issue comment "$number" --body "定时跟踪再次用 pi $VERSION 跑全量测试，仍未通过：$RUN_URL"
+          else
+            gh issue create --title "$TITLE" --body "定时跟踪用 pi $VERSION 在三平台跑全量测试，未通过。
+
+          - 测试运行：$RUN_URL
+          - 已测名单：\`packages/server/pi-versions.json\`
+
+          请查看失败任务的日志，判断是 pi 的变化还是测试偶发失败。偶发失败可以重新运行该 workflow；兼容问题修复后，定时跟踪通过时会自动开 PR 把该版本加进名单。"
+          fi
