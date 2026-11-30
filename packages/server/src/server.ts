@@ -23,10 +23,13 @@ import { NOT_PLUGIN_ROUTE, pluginHttp } from "./plugins/http.js";
 import { MainTree } from "./plugins/main-tree.js";
 import { toMainTreeRow } from "./session-catalog.js";
 import { isForbiddenPort, listenAvoidingForbidden } from "./ports.js";
+import { assessPi, loadTestedPiVersions, PANE_BANNER_SOURCE, piVersionBanner, type PiVersionStatus, type TestedPiVersions } from "./pi-version.js";
 
 export interface PaneServerOptions extends Partial<Omit<SessionManagerOptions, "pi" | "bridgeUrl" | "instanceId" | "extensionPath">> {
   home: string; piPath?: string; port?: number; agentDir?: string; extensionPath?: string; webRoot?: string;
   plugins?: string[]; pluginTimeoutMs?: number;
+  /** 已测名单；省略时读 packages/server/pi-versions.json。测试用它模拟“未测过”。 */
+  testedPiVersions?: TestedPiVersions;
 }
 interface Client {
   ws: WebSocket; id: string; credential?: string; state: "pending" | "authed" | "closed";
@@ -76,7 +79,7 @@ export class PaneServer {
   private readonly wss = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024, perMessageDeflate: false });
   private readonly upgrades = new Set<Duplex>(); private stopping = false;
   private readonly clients = new Set<Client>(); private port = 0; private lock?: HeldLock; private sweep?: ReturnType<typeof setInterval>; private closePromise?: Promise<void>;
-  private constructor(private readonly options: PaneServerOptions, private readonly store: PiStore) {
+  private constructor(private readonly options: PaneServerOptions, private readonly store: PiStore, readonly piStatus: PiVersionStatus) {
     this.assets = new AssetStore(options.home);
     this.trust = new TrustDecisions(store, () => [...this.clients].some((c) => c.state === "authed"), (request) => this.broadcast({ type: "project_trust", request }), 55000, (id) => this.broadcast({ type: "project_trust_resolved", id }));
     this.sessions = new Sessions(this.assets, store, this.trust, this.broker, {
@@ -106,15 +109,18 @@ export class PaneServer {
     assert(Number.isInteger(port) && port >= 0 && port <= 65535, "invalidPort", "端口必须为 1–65535 的整数，或使用 0 自动分配");
     assert(port === 0 || !isForbiddenPort(port), "forbiddenPort", `浏览器会拒绝访问端口 ${port}，请更换端口`);
     await ensurePrivateDir(options.home);
-    const pi = await locatePi(options.piPath ? { piPath: options.piPath } : {}); assert(pi.supported, "piVersion", `不支持的 pi 版本：${pi.version}`);
+    const pi = await locatePi(options.piPath ? { piPath: options.piPath } : {});
+    const piStatus = await assessPi(pi, options.testedPiVersions ?? loadTestedPiVersions());
     const home = options.env?.HOME ?? process.env.HOME ?? process.env.USERPROFILE ?? "";
     const agentDir = options.agentDir ?? options.env?.PI_CODING_AGENT_DIR ?? process.env.PI_CODING_AGENT_DIR ?? path.join(home, ".pi/agent");
-    const server = new PaneServer(options, new PiStore(pi, agentDir, path.join(options.home, "tmp"), options.env ?? process.env));
+    const server = new PaneServer(options, new PiStore(pi, agentDir, path.join(options.home, "tmp"), options.env ?? process.env), piStatus);
     try {
       const lock = await server.sessions.inflight.run("server.acquireInstanceLock", () => observeHostkit(() => acquireInstanceLock("pi-pane", options.home), (error) => server.sessions.recordCleanupFailure(error))); assert(lock, "instanceBusy", "同一数据目录已有 pi-pane 服务端", 409); server.lock = lock;
       await server.sessions.recover();
       if (options.plugins?.length) await server.sessions.refreshCatalog();
       await server.plugins.start();
+      // 未测过的提示放进横幅，沿用登录和重连时的 banners 帧；不持久化，每次启动按当时的 pi 重新判断。
+      const banner = piVersionBanner(piStatus); if (banner) server.plugins.banners.set(PANE_BANNER_SOURCE, banner);
       server.port = await listenAvoidingForbidden(server.http, "127.0.0.1", port);
       // 驱动延迟到第一次发送才启动，监听端口确定后设置回连地址。
       server.sessions.setBridgeUrl(server.origin);

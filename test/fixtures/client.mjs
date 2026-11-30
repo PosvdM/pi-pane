@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { PaneServer } from "../../packages/server/dist/index.js";
-import { providerPath, containment } from "./helpers.mjs";
+import { providerPath, containment, testedAs } from "./helpers.mjs";
 export async function startServer(fixture, extra = {}) {
   return PaneServer.start({ home: fixture.root + "/pane", agentDir: fixture.agentDir, piPath: fixture.install.packageDir,
     port: 0, env: fixture.env, extraExtensions: [providerPath], containment,

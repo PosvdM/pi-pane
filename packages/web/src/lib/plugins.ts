@@ -27,7 +27,9 @@ export function activeSources(): string[] {
 }
 
 /** 界面显示的插件名称：插件声明的 displayName，没有时为来源 id。 */
+/** 来源的显示名：`pane` 是 pi-pane 自己（如 pi 版本提示的横幅），其余为插件声明的名称或 id。 */
 export function pluginName(source: string): string {
+  if (source === "pane") return "pi-pane";
   return plugins.get().list.find((p) => p.source === source)?.displayName ?? source;
 }
 
