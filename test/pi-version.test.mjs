@@ -60,19 +60,28 @@ test("名单格式校验：键是次版本线，值是该线上的正式版", ()
   assert.equal(isTestedPiVersion("1.7.0-rc.1", tested), false);
 });
 
-test("名单脚本：check 判断次版本线，add 按次版本线写入并保持有序", t => {
+test("名单脚本：check 判断次版本线，add 只加新的次版本线并保持有序，latest 跳过预发布版", t => {
   const dir = scratch(t, "pane-pi-list-");
   const file = path.join(dir, "pi-versions.json");
   copyFileSync(listFile, file);
   writeFileSync(file, JSON.stringify({ tested: { "1.5": "1.5.0", "1.10": "1.10.0" } }));
   const env = { PI_VERSIONS_FILE: file };
   assert.equal(runScript(["matrix"], env).trim(), 'pi=["1.5.0","1.10.0"]');
-  assert.equal(runScript(["check", "1.10.4"], env), "line=1.10\nlisted=true\n");
-  assert.equal(runScript(["check", "1.9.0"], env), "line=1.9\nlisted=false\n");
+  assert.equal(runScript(["check", "1.10.4"], env), 'version=1.10.4\nline=1.10\nlisted=true\nversions=["1.10.4"]\n');
+  assert.equal(runScript(["check", "1.9.0"], env), 'version=1.9.0\nline=1.9\nlisted=false\nversions=["1.9.0"]\n');
   assert.throws(() => runScript(["check", "1.9.0-beta.1"], env));
   runScript(["add", "1.9.0"], env);
   assert.equal(readFileSync(file, "utf8"), `${JSON.stringify({ tested: { "1.5": "1.5.0", "1.9": "1.9.0", "1.10": "1.10.0" } }, null, 2)}\n`);
   assert.equal(runScript(["matrix"], env).trim(), 'pi=["1.5.0","1.10.0"]');
+  // 已在名单中的次版本线不替换，定时跟踪只为新的次版本线开 PR。
+  assert.throws(() => runScript(["add", "1.9.1"], env));
+  assert.equal(JSON.parse(readFileSync(file, "utf8")).tested["1.9"], "1.9.0");
+  // npm 的 latest 标签可能指向预发布版，定时跟踪从全部版本中取最新的正式版。
+  const versions = path.join(dir, "npm-versions.json");
+  writeFileSync(versions, JSON.stringify(["1.5.0", "1.10.0", "1.9.3", "1.11.0-rc.1", "2.0.0-beta.1"]));
+  assert.equal(runScript(["latest", versions]).trim(), "1.10.0");
+  writeFileSync(versions, JSON.stringify(["1.8.0-rc.1"]));
+  assert.throws(() => runScript(["latest", versions]));
 });
 
 test("已测过的版本不核对规则、不提示；未测过的版本核对规则并提示", async () => {
