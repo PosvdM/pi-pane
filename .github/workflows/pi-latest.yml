@@ -5,6 +5,9 @@ name: 跟踪 pi 最新版
 # 开 PR 需要仓库设置里打开“Allow GitHub Actions to create and approve pull requests”。
 
 on:
+  # 仅测试分支：push 时运行一次，用来注册 workflow 并验证开 PR 的路径。
+  push:
+    branches: [pi-latest-test]
   schedule:
     - cron: "23 3 * * *"
   workflow_dispatch:
