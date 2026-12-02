@@ -7,7 +7,7 @@ import { fork } from "node:child_process";
 import path from "node:path";
 import { isSameProcess, linuxCgroupSupport } from "pi-hostkit";
 import { readSession } from "../packages/server/dist/store.js";
-import { piFixture, until, containment, providerPath, delay } from "./fixtures/helpers.mjs";
+import { piFixture, until, containment, providerPath, delay, testedAs } from "./fixtures/helpers.mjs";
 import { startServer, pair, open, control, snapshot, request } from "./fixtures/client.mjs";
 const hung = { fallback: { ignoreAbort: true, segments: [{ type: "text", chunks: ["保留的流式内容", { text: "后续", delayMs: 30000 }] }, { type: "hang" }] } };
 const quick = { fallback: { segments: [{ type: "text", text: "恢复完成" }] } };
@@ -165,9 +165,11 @@ test("尾行截断的旧文件直接托管：保留完整条目，发送 settled
 test("流式输出中服务端被强杀：重启先恢复旧身份，旧凭证和 ticket 无效，重新配对与磁盘一致", { timeout: 90000 }, async () => {
   const f = await piFixture(hung); let host; let server;
   try {
-    host = fork(new URL("./fixtures/server-host.mjs", import.meta.url), [], { env: { ...f.env, PANE_FIXTURE: JSON.stringify({ root: f.root, cwd: f.cwd, agentDir: f.agentDir, piPath: f.install.packageDir, providerPath, containment }) }, stdio: ["ignore", "pipe", "pipe", "ipc"] });
+    host = fork(new URL("./fixtures/server-host.mjs", import.meta.url), [], { env: { ...f.env, PANE_FIXTURE: JSON.stringify({ root: f.root, cwd: f.cwd, agentDir: f.agentDir, piPath: f.install.packageDir, providerPath, containment, tested: testedAs(f.install) }) }, stdio: ["ignore", "pipe", "pipe", "ipc"] });
     let diagnostics = ""; host.stderr.on("data", c => diagnostics += c);
     const info = await new Promise((resolve, reject) => { const timer = setTimeout(() => reject(new Error("子服务端未就绪：" + diagnostics)), 20000); host.once("message", m => { clearTimeout(timer); resolve(m); }); host.once("error", reject); });
+    // 子服务端和其他用例一样按已测过启动，不出版本横幅，也不跑规则核对。
+    assert.equal(info.piTested, true);
     const remote = { origin: info.origin, auth: { issuePairCode: () => info.code } }; const oldToken = await pair(remote);
     const id = await started(remote, oldToken, f); const before = await snapshot(remote, oldToken, id); const writer = await identity(f);
     const ticket = (await request(remote, oldToken, "/api/ws-ticket", {})).value.ticket;

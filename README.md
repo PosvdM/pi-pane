@@ -2,7 +2,7 @@
 
 pi-pane 是 [pi](https://www.npmjs.com/package/@earendil-works/pi-coding-agent) 编码智能体的轻量 Web 界面。它在浏览器里显示和操作 pi 会话；子代理、会议等功能由插件提供，pi-pane 只提供通用的显示接口。
 
-> **当前状态：M1–M3 已实现。** 可以在 Chrome 里配对后查看、新建、切换会话，发送消息、看流式回复、停止，使用斜杠命令、图片占位符和 pi 扩展对话框。可信插件可以在侧栏会话树中挂节点，提供只读子会话与实时流、面板、动作、持久表单与待处理区、通知、横幅和用户在场确认；与 pi-agora 的浏览器联调测试在 pi-agora 仓库。M4（会议进度与 board 面板）尚未实现。开发与验收说明见 [docs/development.md](docs/development.md)。
+> **当前状态：M1–M3 已实现。** 可以在 Chrome 里配对后查看、新建、切换会话，发送消息、看流式回复、停止，使用斜杠命令、图片占位符和 pi 扩展对话框。可信插件可以在侧栏会话树中挂节点，提供只读子会话与实时流、面板、动作、持久表单与待处理区、通知、横幅和用户在场确认；与 pi-agora 的浏览器联调测试在 pi-agora 仓库。M4（会议进度与 board 面板）尚未实现，插件提供这两种面板时显示“此面板需要更新的 pi-pane”。开发与验收说明见 [docs/development.md](docs/development.md)。
 
 ## 为什么要做
 
@@ -17,7 +17,7 @@ pi-pane 不替代终端：会话仍然是 pi 自己的会话文件，在终端�
 
 ## 功能范围
 
-以下为完整 MVP 的范围。除 M4 的会议进度（`steps`）和 board（`timeline`）面板外均已实现。
+以下为完整 MVP 的范围。除 M4 的会议进度（`steps`）和 board（`timeline`）面板外均已实现；这两种面板目前显示“此面板需要更新的 pi-pane”。
 
 - **托管主会话**：每个打开的会话对应一个 `pi --mode rpc` 子进程，加载你自己的 pi 扩展、技能和配置，和在终端里运行 pi 一样。没在运行的会话可以只读查看，第一次发送时再启动。
 - **聊天**：Markdown、思考内容折叠、工具调用卡片、`edit` 差异显示、压缩分隔标记；发送、运行中追加（steer）、排队（follow-up）、停止（排队中的消息退回输入框）；切换模型和 thinking；查看上下文用量和费用。
@@ -48,7 +48,7 @@ pi-pane 不替代终端：会话仍然是 pi 自己的会话文件，在终端�
 | pi-pane（本仓库） | 轻量 Web 界面：托管主会话、聊天流、图片占位符、通用插件接口 |
 | pi-agora | 协作引擎：子代理、共享桌面（board）、会议、提问与答复、全量对话存档；可以不装 pi-pane 单独使用 |
 
-pi-pane 不认识“子代理”“会议”，也不依赖 pi-agora。pi-agora 提供一个 pi-pane 插件，通过通用接口把子会话树、board、会议进度、待处理事项等显示出来。两者共用平台相关的包 [pi-hostkit](https://github.com/PosvdM/pi-hostkit)（进程管理、锁、路径规范化等）。它是独立仓库，权威设计见其 [docs/design.md](https://github.com/PosvdM/pi-hostkit/blob/main/docs/design.md)。
+pi-pane 不认识“子代理”“会议”，也不依赖 pi-agora。pi-agora 提供一个 pi-pane 插件，通过通用接口显示子会话树、待处理事项等。board（`timeline`）和会议进度（`steps`）面板属于 M4，目前显示“此面板需要更新的 pi-pane”。两者共用平台相关的包 [pi-hostkit](https://github.com/PosvdM/pi-hostkit)（进程管理、锁、路径规范化等）。它是独立仓库，权威设计见其 [docs/design.md](https://github.com/PosvdM/pi-hostkit/blob/main/docs/design.md)。
 
 - 插件接口（pane 协议）以本仓库的 [docs/plugin-api.md](docs/plugin-api.md) 为准，所有插件共用。
 - agora 后台服务的 HTTP API、agora 数据如何映射到插件接口，以 pi-agora 仓库的 `docs/integration.md` 为准。

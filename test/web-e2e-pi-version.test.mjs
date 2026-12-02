@@ -36,7 +36,7 @@ test("未测过的 pi 在页面顶部显示常驻横幅：核对中先写明未�
   assert.equal(await banner.locator(".src-tag").textContent(), "pi-pane");
   await banner.locator(".g-banner-line").click();
   const body = banner.locator(".g-banner-body");
-  assert.match(await body.textContent(), /已测过的 pi 版本：.*pi-pane 照常运行.*正在核对/);
+  assert.match(await body.textContent(), /已测过的 pi 版本：.*pi-pane 照常运行[\s\S]*正在核对/);
   await screenshot(s.page, "pi-version-checking");
 
   // 核对通过：横幅去掉“正在核对”，标题不变。
