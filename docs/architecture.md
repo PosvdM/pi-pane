@@ -18,9 +18,9 @@ pi-pane 是 pi 的轻量 Web 界面。服务端为每个打开的主会话拉起
 ## pi 版本与定位
 
 - 支持的 pi 版本没有上限：不低于 1.5.0 的正式版都能运行，再分“已测过”和“未测过”。低于 1.5.0、预发布版和版本号解析不了的 pi 不支持，判断由 hostkit 的 `locatePi` 给出（`supported` 与 `unsupportedReason`）。本文中“依据”指向的文件以 1.5.0 为准，路径相对于 pi 的包目录；之后版本行为不同的地方在相应位置注明。
-- 已测名单是 `packages/server/pi-versions.json`，格式为 `{ "tested": { "1.5": "1.5.0", ... } }`：键是次版本线，值是在三平台 CI 上实际通过的确切版本，同一次版本线上的补丁版本都算已测过。服务端启动时读这个文件（`packages/server/src/pi-version.ts`），CI 读同一个文件，见 [development.md 的“CI 与平台边界”](development.md#ci-与平台边界)。
-- pi 未测过时 pi-pane 照常运行，终端打一行警告，浏览器顶部显示一条常驻横幅，写明 pi 版本和“未测过”。横幅的 `source` 为 `pane`（插件 id 的保留名）、`id` 为 `pi-version`，经登录和重连时的 `banners` 帧送到浏览器，界面上的来源标为 pi-pane。它不持久化，每次启动按当时的 pi 重新判断。
-- 未测过时还调用 hostkit 的 `checkPiRules`，用 hostkit 的差分测试向量当场比对这个 pi 的路径规则和参数解析。结果不是 `ok`（`mismatch` 或 `unverifiable`）时，终端和横幅加上一句“会话写锁依赖的参数解析可能和这个版本的 pi 不一致”，横幅展开后列出前 5 项不一致的内容。pi-pane 不因此拒绝运行。已测过的版本不做这项核对。
+- 已测名单是 `packages/server/pi-versions.json`，格式为 `{ "tested": { "1.5": "1.5.0", ... } }`：键是次版本线，值是在三平台 CI 上实际通过的确切版本（只写 `x.y.z`），同一次版本线上的补丁版本都算已测过。判断是否已测过时，版本号按 SemVer 2.0.0 解析（是否受支持仍由 hostkit 判断），带构建元数据的正式版（如 `1.7.0+build.5`）按它的次版本线判断，预发布版不算已测过。服务端启动时读这个文件（`packages/server/src/pi-version.ts`），CI 读同一个文件，见 [development.md 的“CI 与平台边界”](development.md#ci-与平台边界)。
+- pi 未测过时 pi-pane 照常运行，终端打一行警告，浏览器顶部显示一条常驻横幅，写明 pi 版本和“未测过”。横幅的 `source` 为 `pane`（插件 id 的保留名）、`id` 为 `pi-version`，经登录和重连时的 `banners` 帧送到浏览器，内容变化时推 `banner` 帧，界面上的来源标为 pi-pane。插件横幅多时它也不被折叠（见 [plugin-api.md 的“横幅”](plugin-api.md#横幅)）。它不持久化，每次启动按当时的 pi 重新判断。
+- 未测过时还调用 hostkit 的 `checkPiRules`，用 hostkit 的差分测试向量当场比对这个 pi 的路径规则和参数解析。核对可能要等子进程，所以在 `locatePi` 之后放到后台进行，不推迟取实例锁、恢复会话和监听端口。核对结束前，横幅和终端警告写明正在核对；结束后服务端替换横幅，推给已登录的浏览器。结果不是 `ok`（`mismatch` 或 `unverifiable`，核对抛错也按 `unverifiable` 处理）时，横幅标题加上一句“会话写锁依赖的参数解析可能和这个版本的 pi 不一致”，展开后列出前 5 项不一致的内容，终端补打一行同样内容的警告。pi-pane 不因此拒绝运行。已测过的版本不做这项核对。启动在核对开始后失败（如实例锁已被占用）时，hostkit 没有取消核对的接口，核对在后台跑完，结果直接丢弃；服务端关闭后才结束的核对也不再更新横幅。
 - 定位用 hostkit 的 `locatePi`：先看 `~/.pi/pane/config.json` 的 `piPath`（pi 包目录或 `cli.js` 的路径），再看 pi 官方安装脚本（`install.sh`、`install.ps1`）的安装目录（默认 `~/.pi/agent/install`，由其中的 `current-version` 指定当前版本），最后看全局 npm 根目录（`npm root -g`）下的 `@earendil-works/pi-coding-agent`。查找顺序、版本检查和 Windows 上调用 `npm` 的方式以 [pi-hostkit 设计文档的“定位 pi”](https://github.com/PosvdM/pi-hostkit/blob/main/docs/design.md#定位-pi)为准。
 - 入口是 `package.json` 的 `bin.pi`（1.5.x 到 1.7.x 中为 `dist/bundle/cli.js`）。pi 不支持或找不到 pi 时，pi-pane 拒绝启动，在终端说明原因（版本过低、预发布版或无法识别的版本号）。
 - pi 1.5.0 到 1.7.0 都要求 Node.js 22.19 及以上（`package.json` 的 `engines`），pi-pane 自己要求 Node.js 24 及以上，用同一个 Node.js（`process.execPath`）运行 pi。
@@ -678,7 +678,7 @@ Agent（主代理和子代理）与用户是同一个操作系统用户，在同
 | `components/Sidebar.tsx` | 待处理区、合并后的会话树、“＋”菜单、节点右键菜单、侧栏面板、拖动调整宽度（240–480px，保存在 localStorage；视口不超过 760px 时侧栏是固定 280px 的浮层，不显示拖动手柄）。点击会话打开会话视图；点击分组展开或折叠，有适用的节点面板时同时打开；点击资源打开适用的面板。没有名称和首条用户文本的主会话显示“（空会话）” |
 | `components/PluginSession.tsx` | 插件会话视图：面包屑、标题栏动作（最多 3 个，其余在“⋯”菜单）、输入框或只读条、停止（节点声明 `abort` 且会话没有结束时提供，含排队中的任务）。输入框的草稿、在途提交、待放回记录和提示与主会话共用（`components/ComposerDrafts.tsx`，见“取回草稿的交付”），会话 id 换成 `pluginDraftScope(来源, 节点 id)`。提交前把文字登记为在途提交，再清空输入框。`composer` 动作和普通发送（`sessions.send`）按同一个操作对象结算，规则与主会话一致：只有确定送达（`accepted`、动作 `ok`）时丢弃在途记录；确定没有执行（被拒、失败、控制状态冲突、放弃了后续表单）时原样放回；处理中、服务端等待插件超时、断网、浏览器超时时放回并标记为无法确认是否已经发送，另留“查询结果”：查到已送达时提示用户删去放回的文字，查到没有执行时只提示结果。首次结果回来前刷新或关闭页面时，在途记录由下次挂载该节点输入框的标签页按无法确认放回。代价是插件最终受理时输入框里多出一份原文，由用户删除。停止清出的文字放回该节点的输入框；从只读条停止时存成该节点的待放回记录，节点开放输入、输入框挂载时出现 |
 | `components/Panels.tsx` | 面板内容的内置渲染；节点面板（插件节点和主会话共用）；“详情”开关按浏览器记住，视口小于 1100px 时面板是从右侧滑出的抽屉 |
-| `components/PluginDialogs.tsx` | 表单弹窗、在场确认弹窗、页面顶部横幅（默认紧凑，超过 3 条时只显示前 2 条和“另有 N 条横幅”）、右上角通知与待查询的操作 |
+| `components/PluginDialogs.tsx` | 表单弹窗、在场确认弹窗、页面顶部横幅（默认紧凑，超过 3 条时只显示前 2 条插件横幅和“另有 N 条横幅”，`source` 为 `pane` 的横幅始终显示，规则在 `lib/plugin-state.ts` 的 `visibleBanners`）、右上角通知与待查询的操作 |
 
 M3 不渲染 `timeline` 和 `steps` 两类面板，和不认识的类型一样显示“此面板需要更新的 pi-pane”。
 

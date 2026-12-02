@@ -306,11 +306,11 @@ M1 固定单张 4 MiB、每条最多 10 张且合计 12 MiB。Windows 本机一�
 
 已测名单只在三平台 CI 实际通过后修改：加入新次版本线时，先手动触发 `ci.yml` 并把 `pi` 设为该版本，通过后再用 `node .github/scripts/pi-versions.mjs add <版本>` 写入。名单是运行时文件，格式不对时服务端拒绝启动。
 
-`pi-latest.yml` 每天 UTC 03:23 运行一次（也可手动触发，输入 `version` 可指定版本）：取 npm 上 pi 的最新正式版，调用 `ci.yml` 在三平台跑全量测试。
+`pi-latest.yml` 每天 UTC 03:23 运行一次（也可手动触发，输入 `version` 可指定版本）：从 npm 上 pi 的全部版本中取最新的正式版（`latest` 标签可能指向预发布版），调用 `ci.yml` 在三平台跑全量测试。
 
-- 通过且次版本线不在名单里：推送分支 `pi-tested/<次版本线>`，对运行所在的分支（定时运行时为 main）开 PR，并用 `workflow_dispatch` 在该分支上触发一次 `ci.yml`，运行链接写在 PR 正文里。`GITHUB_TOKEN` 开的 PR 不会直接运行 `pull_request` 的 CI：GitHub 会创建一条等待批准（`action_required`）的运行，维护者在 PR 页面批准后才跑，结果显示在 PR 的检查列表里；手动触发的那次运行只挂在提交上，不显示在 PR 的检查列表里。该分支已有打开的 PR 时不重复开；分支存在但 PR 已关闭时只给出警告，需要重新开 PR 时先删除该分支。
-- 失败：开 issue“pi <版本> 全量测试未通过”；同标题的 issue 未关闭时追加评论。测试被取消时两者都不做。
-- 权限只在开 PR 和 issue 的任务上提升（`contents`、`pull-requests`、`issues`、`actions` 写权限），测试任务只有 `contents: read`。开 PR 需要仓库设置里打开“Allow GitHub Actions to create and approve pull requests”。
+- 通过且次版本线不在名单里：推送分支 `pi-tested/<目标分支>/<版本>`，对运行所在的分支（目标分支，定时运行时为 main）开 PR，并用 `workflow_dispatch` 在该分支上触发一次 `ci.yml`，PR 正文里写有这次定时跟踪运行的链接和该分支上 `ci.yml` 运行列表的链接。`GITHUB_TOKEN` 开的 PR 不会直接运行 `pull_request` 的 CI：GitHub 会创建一条等待批准（`action_required`）的运行，维护者在 PR 页面批准后才跑，结果显示在 PR 的检查列表里；手动触发的那次运行只挂在提交上，不显示在 PR 的检查列表里。开 PR 的任务（`propose`）可以重跑，缺哪一步补哪一步：查 PR 时用 REST API 的 `head=<所有者>:<分支>`，只认本仓库这个分支开的 PR，fork 里的同名分支不算；已有打开的 PR 时不重复开；分支存在而没有打开的 PR（上次没开成或 PR 已关闭）时，先核对分支上的名单含这个版本，再用它开 PR。是否已触发 CI 按分支当前的提交判断，没触发过才触发，触发后核对运行测的提交。判断前后各读一次分支的提交，期间分支被更新时这一步失败，重跑即可。
+- 失败：开 issue“pi <版本> 未通过 CI 测试”，标题和 pi-hostkit 的一致；同标题的 issue 未关闭时追加评论。测试被取消或没有运行时两者都不做。
+- 开 PR（`propose`）和开 issue（`report-failure`）是两个任务，权限写在各任务上：`propose` 有 `contents`、`pull-requests`、`actions` 写权限，`report-failure` 只有 `issues` 写权限，其余任务只有 `contents: read`。脚本显式指定 bash，以 `bash -eo pipefail` 运行，管道中任何一步失败都算失败。开 PR 需要仓库设置里打开“Allow GitHub Actions to create and approve pull requests”。
 - 定时任务只在默认分支运行；公开仓库 60 天没有提交时 GitHub 会自动停用它，需要在 Actions 页面重新启用。Linux auto 启动用户 systemd 实例并要求 cgroup 支持。其他平台的停止保证以 StopReport.coverage 为准；snapshot_visible 只覆盖快照见过的进程，空 leftovers 不能证明整棵进程树没有残留。
 
 停止判定同时核对覆盖范围、leftovers、快照完整性和写者身份。snapshot cleanup 中的发信号错误（如进程退出竞态中的 EPERM）只在最终 verify 独立确认通过、leftovers 为空时可接受；pane 自己的停止或报告复查无法确认时保留尚未释放的写锁。hostkit 恢复 failed/throw 时已经自行解锁，旧共享记录仍留存写者，其他宿主必须再次恢复检查。三种恢复拒绝路径都写入 recovery/ 持久标记并阻止自动重试。边界由 stop-report、writer-recovery 和 recovery-failure 测试固定；核查与解除隔离的完整步骤见 [architecture.md 的“会话写锁”](architecture.md#会话写锁)。
