@@ -87,7 +87,7 @@ test("名单脚本：check 判断次版本线，add 只加新的次版本线并�
   runScript(["add", "1.9.0"], env);
   assert.equal(readFileSync(file, "utf8"), `${JSON.stringify({ tested: { "1.5": "1.5.0", "1.9": "1.9.0", "1.10": "1.10.0" } }, null, 2)}\n`);
   assert.equal(runScript(["matrix"], env).trim(), 'pi=["1.5.0","1.10.0"]');
-  // 已在名单中的次版本线不替换，定时跟踪只为新的次版本线开 PR。
+  // add 不替换已在名单中的次版本线；定时跟踪在 PR 分支上换成更高的版本时用 bump。
   assert.throws(() => runScript(["add", "1.9.1"], env));
   assert.equal(JSON.parse(readFileSync(file, "utf8")).tested["1.9"], "1.9.0");
   // npm 的 latest 标签可能指向预发布版，定时跟踪从全部版本中取最新的正式版。
@@ -96,6 +96,49 @@ test("名单脚本：check 判断次版本线，add 只加新的次版本线并�
   assert.equal(runScript(["latest", versions]).trim(), "1.10.0");
   writeFileSync(versions, JSON.stringify(["1.8.0-rc.1"]));
   assert.throws(() => runScript(["latest", versions]));
+});
+
+test("名单脚本：compare 比较同一次版本线的版本，bump 只把这条线换成更高的版本", t => {
+  const file = path.join(scratch(t, "pane-pi-list-"), "pi-versions.json");
+  const env = { PI_VERSIONS_FILE: file };
+  const before = `${JSON.stringify({ tested: { "1.5": "1.5.0", "1.8": "1.8.2" } }, null, 2)}\n`;
+  writeFileSync(file, before);
+  const compare = version => runScript(["compare", version], env).trim();
+  assert.equal(compare("1.9.0"), "absent");
+  assert.equal(compare("1.8.10"), "newer");
+  assert.equal(compare("1.8.2"), "same");
+  assert.equal(compare("1.8.1"), "older");
+  for (const version of ["1.8.2", "1.8.1", "1.9.0"]) assert.throws(() => runScript(["bump", version], env), undefined, version);
+  assert.equal(readFileSync(file, "utf8"), before);
+  runScript(["bump", "1.8.10"], env);
+  assert.equal(readFileSync(file, "utf8"), `${JSON.stringify({ tested: { "1.5": "1.5.0", "1.8": "1.8.10" } }, null, 2)}\n`);
+});
+
+test("名单脚本只认严格的 x.y.z，和服务端解析名单的规则一致；不符合时报错，不写名单", t => {
+  const file = path.join(scratch(t, "pane-pi-list-"), "pi-versions.json");
+  const env = { PI_VERSIONS_FILE: file };
+  const valid = `${JSON.stringify({ tested: { "1.5": "1.5.0", "1.8": "1.8.0" } }, null, 2)}\n`;
+  const bad = ["1.8.01", "1.08.0", "01.8.0", "1.8.00", "1.8", "1.8.0.1", "v1.8.0", "1.8.0 ", "1.8.0+build", "1.8.0-rc.1", "1.8.x", ""];
+  for (const version of bad) {
+    writeFileSync(file, valid);
+    for (const command of ["check", "add", "compare", "bump"]) assert.throws(() => runScript([command, version], env), undefined, `${command} ${version}`);
+    assert.equal(readFileSync(file, "utf8"), valid, version);
+  }
+  // 名单里已有不符合的版本号时，读名单的命令（matrix、add）也报错。脚本和服务端对同一份名单的取舍相同。
+  const lists = [
+    ...bad.map(version => ({ "1.8": version })),
+    { "01.8": "1.8.0" }, { "1.08": "1.8.0" }, { "1.8": "1.9.0" },
+    { "1.8": "1.8.0" }, { "0.0": "0.0.0" }, { "1.10": "1.10.20" },
+  ];
+  for (const tested of lists) {
+    writeFileSync(file, JSON.stringify({ tested }));
+    let server = true;
+    try { parseTestedPiVersions({ tested }); } catch { server = false; }
+    let script = true;
+    try { runScript(["matrix"], env); } catch { script = false; }
+    assert.equal(script, server, JSON.stringify(tested));
+    if (!server) assert.throws(() => runScript(["add", "2.0.0"], env), undefined, JSON.stringify(tested));
+  }
 });
 
 test("已测过的版本不核对规则、不提示；未测过的版本先提示正在核对，核对通过后只写版本和未测过", async () => {

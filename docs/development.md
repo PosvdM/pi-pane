@@ -304,11 +304,23 @@ M1 固定单张 4 MiB、每条最多 10 张且合计 12 MiB。Windows 本机一�
 
 矩阵为 ubuntu-latest auto/snapshot、macos-latest auto、windows-latest auto，每种组合分别安装已测名单（`packages/server/pi-versions.json`）里最旧和最新的确切版本，共 8 个任务。`ci.yml` 的 `versions` 任务用 `.github/scripts/pi-versions.mjs matrix` 从名单取版本，workflow 里不写版本号；手动触发时可以用输入 `pi`（JSON 数组）指定别的版本。
 
-已测名单只在三平台 CI 实际通过后修改：加入新次版本线时，先手动触发 `ci.yml` 并把 `pi` 设为该版本，通过后再用 `node .github/scripts/pi-versions.mjs add <版本>` 写入。名单是运行时文件，格式不对时服务端拒绝启动。
+已测名单只在三平台 CI 实际通过后修改：加入新次版本线时，先手动触发 `ci.yml` 并把 `pi` 设为该版本，通过后再用 `node .github/scripts/pi-versions.mjs add <版本>` 写入。名单是运行时文件，格式不对时服务端拒绝启动。名单脚本只认严格的 `x.y.z`：各段是没有前导零的非负整数，和服务端解析名单的规则（`packages/server/src/pi-version.ts` 的 `parseTestedPiVersions`）一致。各子命令读到或要写入 `1.8.01` 这类版本号时报错退出，不写名单。修改其中一方的规则时同步修改另一方，`test/pi-version.test.mjs` 核对两者对同一份名单的取舍相同。
 
 `pi-latest.yml` 每天 UTC 03:23 运行一次（也可手动触发，输入 `version` 可指定版本）：从 npm 上 pi 的全部版本中取最新的正式版（`latest` 标签可能指向预发布版），调用 `ci.yml` 在三平台跑全量测试。
 
-- 通过且次版本线不在名单里：推送分支 `pi-tested/<目标分支>/<版本>`，对运行所在的分支（目标分支，定时运行时为 main）开 PR，并用 `workflow_dispatch` 在该分支上触发一次 `ci.yml`，PR 正文里写有这次定时跟踪运行的链接和该分支上 `ci.yml` 运行列表的链接。`GITHUB_TOKEN` 开的 PR 不会直接运行 `pull_request` 的 CI：GitHub 会创建一条等待批准（`action_required`）的运行，维护者在 PR 页面批准后才跑，结果显示在 PR 的检查列表里；手动触发的那次运行只挂在提交上，不显示在 PR 的检查列表里。开 PR 的任务（`propose`）可以重跑，缺哪一步补哪一步：查 PR 时用 REST API 的 `head=<所有者>:<分支>`，只认本仓库这个分支开的 PR，fork 里的同名分支不算；已有打开的 PR 时不重复开；分支存在而没有打开的 PR（上次没开成或 PR 已关闭）时，先核对分支上的名单含这个版本，再用它开 PR。是否已触发 CI 按分支当前的提交判断，没触发过才触发，触发后核对运行测的提交。判断前后各读一次分支的提交，期间分支被更新时这一步失败，重跑即可。判断依据是带过滤条件（分支、提交、事件）的运行查询；GitHub 故障时这类查询的结果可能滞后，查不到刚派发的运行，这时重跑会多派发一次 CI，只多耗一次 CI，不会漏测。
+- 通过且次版本线不在目标分支（运行所在的分支，定时运行时为 main）的名单里：`propose` 任务把这个版本写进分支 `pi-tested/<目标分支>/<次版本线>`（如 `pi-tested/main/1.8`）的名单，对目标分支开 PR，并用 `workflow_dispatch` 在该分支上触发一次 `ci.yml`。同一条线只有一个分支和一个 PR，同一个名单键不会出现几个互相冲突的 PR。分支已存在时，比较分支名单里这条线的版本和这次的版本（`pi-versions.mjs compare`）：
+  - 这次的更高：在分支上追加一个普通提交更新名单（`pi-versions.mjs bump`，不 force push），同步 PR 的标题和正文，再触发一次 CI。
+  - 相同：不改分支，只补上缺的 PR、CI 和 PR 正文里的 CI 说明。
+  - 这次的更低：跳过，什么都不做。
+  - 分支名单里没有这条线：报错。
+
+  分支上的脚本可能比本次运行的旧，`propose` 先把本次运行的 `pi-versions.mjs` 复制到 `$RUNNER_TEMP`，切到分支后用它读写名单。目标分支的名单里已有这条线（如 PR 已合并）时不运行 `propose`。
+- PR 和手动触发的 CI：`GITHUB_TOKEN` 开的 PR 不会直接运行 `pull_request` 的 CI。GitHub 会创建一条等待批准（`action_required`）的运行，维护者在 PR 页面批准后才跑，结果显示在 PR 的检查列表里；手动触发的那次运行只挂在提交上，不显示在 PR 的检查列表里。PR 正文写有这次定时跟踪运行的链接；只有手动触发 CI 成功后，正文才写“已手动触发一次 CI”、这次运行的链接和它测的提交。顺序是先开或同步 PR（还没触发 CI 时正文不写这句），再触发 CI，成功后把这句写进正文；触发失败时这一步失败，正文里没有这句。
+- `propose` 可以重跑，缺哪一步补哪一步：
+  - 查 PR 时用 REST API 的 `head=<所有者>:<分支>`，只认本仓库这个分支开的、打开的 PR，fork 里的同名分支不算。没有打开的 PR（上次没开成或 PR 已关闭）时开一个新的。已有 PR 时，标题或正文和应有的不同就更新；正文第一行是定时跟踪运行的链接，每次运行都不同，比较时不算它，同一版本的 PR 不会每天被改一次。
+  - 是否已触发 CI 按分支当前的提交判断，没触发过才触发，触发后核对运行测的提交。判断前后各读一次分支的提交，期间分支被更新时这一步失败，重跑即可。判断依据是带过滤条件（分支、提交、事件）的运行查询；GitHub 故障时这类查询的结果可能滞后，查不到刚派发的运行，这时重跑会多派发一次 CI，只多耗一次 CI，不会漏测。
+  - 推送分支用普通推送，分支在此期间被更新时推送被拒，这一步失败，重跑即可。
+  - 维护者关闭某条线的 PR 后，只要目标分支的名单里还没有这条线，下一次定时跟踪仍会为它开 PR。
 - 失败：开 issue“pi <版本> 未通过 CI 测试”，标题和 pi-hostkit 的一致；同标题的 issue 未关闭时追加评论。测试被取消或没有运行时两者都不做。
 - 开 PR（`propose`）和开 issue（`report-failure`）是两个任务，权限写在各任务上：`propose` 有 `contents`、`pull-requests`、`actions` 写权限，`report-failure` 只有 `issues` 写权限，其余任务只有 `contents: read`。脚本显式指定 bash，以 `bash -eo pipefail` 运行，管道中任何一步失败都算失败。开 PR 需要仓库设置里打开“Allow GitHub Actions to create and approve pull requests”。
 - 定时任务只在默认分支运行；公开仓库 60 天没有提交时 GitHub 会自动停用它，需要在 Actions 页面重新启用。Linux auto 启动用户 systemd 实例并要求 cgroup 支持。其他平台的停止保证以 StopReport.coverage 为准；snapshot_visible 只覆盖快照见过的进程，空 leftovers 不能证明整棵进程树没有残留。
