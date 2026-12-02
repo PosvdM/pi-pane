@@ -1,11 +1,6 @@
 # 测试用替身（临时分支 tmp/pi-latest-r3，不合并）：只验证 pi-latest.yml 的 propose 逻辑，不跑全量测试。
 name: CI
 on:
-  workflow_dispatch:
-    inputs:
-      pi:
-        type: string
-        required: false
   workflow_call:
     inputs:
       pi:
