@@ -209,7 +209,19 @@ jobs:
             echo "::error::触发 CI 后没有拿到运行编号：${run_id}"
             exit 1
           fi
-          ci_sha=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id" --jq .head_sha)
+          # 刚派发的运行有时要过几秒才能读到（接口返回 404），隔 5 秒重试，最多读 6 次。读不到时这一步失败，
+          # 正文里不写 CI 说明；重跑本任务时若去重查询查得到这次运行，就把它写进正文。
+          ci_sha=""
+          for attempt in 1 2 3 4 5 6; do
+            if ci_sha=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id" --jq .head_sha); then
+              break
+            fi
+            sleep 5
+          done
+          if [ -z "$ci_sha" ]; then
+            echo "::error::已在分支 $branch 上触发 CI（运行 ${run_id}），但读不到这次运行测的提交，PR 正文暂不写 CI 说明。"
+            exit 1
+          fi
           ci_run="$run_id"
           echo "已在分支 $branch 上触发 CI：${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${ci_run}（提交 ${ci_sha}）"
           if [ "$ci_sha" != "$head" ]; then
