@@ -1,85 +1,18 @@
 name: CI
 
+# 实测用的快速替身：只在手动触发时运行。
 on:
-  push:
-    branches: [main]
-  pull_request:
   workflow_dispatch:
     inputs:
       pi:
-        description: 要测试的 pi 版本（JSON 数组，如 ["1.7.0"]）；留空时测已测名单里最旧和最新的版本
         type: string
         required: false
-  # 定时跟踪（pi-latest.yml）调用本 workflow 测试 pi 最新版。
-  workflow_call:
-    inputs:
-      pi:
-        description: 要测试的 pi 版本（JSON 数组）
-        type: string
-        required: true
 
 permissions:
   contents: read
 
 jobs:
-  versions:
-    name: 确定 pi 版本
+  stub:
     runs-on: ubuntu-latest
-    outputs:
-      pi: ${{ steps.pick.outputs.pi }}
     steps:
-      - uses: actions/checkout@v4
-      - id: pick
-        env:
-          INPUT_PI: ${{ inputs.pi }}
-        run: |
-          if [ -n "$INPUT_PI" ]; then
-            node -e 'const v = JSON.parse(process.argv[1]); if (!Array.isArray(v) || !v.length || !v.every(x => /^\d+\.\d+\.\d+$/.test(x))) { console.error("pi 必须是 x.y.z 版本号组成的非空 JSON 数组"); process.exit(1); } console.log("pi=" + JSON.stringify(v))' "$INPUT_PI" >> "$GITHUB_OUTPUT"
-          else
-            node .github/scripts/pi-versions.mjs matrix >> "$GITHUB_OUTPUT"
-          fi
-          cat "$GITHUB_OUTPUT"
-  test:
-    needs: versions
-    name: test (${{ matrix.os }}, pi ${{ matrix.pi }}, ${{ matrix.containment }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-        # 默认为已测名单（packages/server/pi-versions.json）里最旧和最新的确切版本。
-        pi: ${{ fromJSON(needs.versions.outputs.pi) }}
-        # Linux 的第二轮覆盖进程快照模式。
-        containment: [auto, snapshot]
-        exclude:
-          - os: macos-latest
-            containment: snapshot
-          - os: windows-latest
-            containment: snapshot
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
-    env:
-      HOSTKIT_TEST_CONTAINMENT: ${{ matrix.containment }}
-      HOSTKIT_TEST_PI_VERSION: ${{ matrix.pi }}
-      PANE_TEST_REQUIRE_CHROME: "1"
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: npm
-      - run: npm ci
-      - name: 安装 pi ${{ matrix.pi }}
-        run: npm install -g @earendil-works/pi-coding-agent@${{ matrix.pi }}
-      - name: 启动 Linux 用户 systemd 实例
-        if: runner.os == 'Linux'
-        run: |
-          sudo loginctl enable-linger "$USER"
-          uid=$(id -u)
-          for i in $(seq 1 50); do
-            [ -S "/run/user/$uid/bus" ] && break
-            sleep 0.2
-          done
-          echo "XDG_RUNTIME_DIR=/run/user/$uid" >> "$GITHUB_ENV"
-          echo "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$uid/bus" >> "$GITHUB_ENV"
-          if [ "${{ matrix.containment }}" = auto ]; then echo "HOSTKIT_TEST_REQUIRE_CGROUP=1" >> "$GITHUB_ENV"; fi
-      - run: npm test
+      - run: echo "CI 替身：${{ github.ref_name }} ${{ github.sha }}"

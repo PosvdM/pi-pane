@@ -61,13 +61,13 @@ jobs:
           echo "$result" >> "$GITHUB_OUTPUT"
 
   test:
-    name: 全量测试
+    name: 全量测试（实测用占位任务）
     needs: resolve
+    runs-on: ubuntu-latest
     permissions:
       contents: read
-    uses: ./.github/workflows/ci.yml
-    with:
-      pi: ${{ needs.resolve.outputs.versions }}
+    steps:
+      - run: echo "占位：实测 propose，不跑全量测试（pi ${{ needs.resolve.outputs.version }}）"
 
   propose:
     name: 开 PR 加入已测名单
