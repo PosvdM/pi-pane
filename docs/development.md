@@ -317,12 +317,14 @@ M1 固定单张 4 MiB、每条最多 10 张且合计 12 MiB。Windows 本机一�
   分支上的脚本可能比本次运行的旧，`propose` 先把本次运行的 `pi-versions.mjs` 复制到 `$RUNNER_TEMP`，切到分支后用它读写名单。目标分支的名单里已有这条线（如 PR 已合并）时不运行 `propose`。
 - PR 和手动触发的 CI：`GITHUB_TOKEN` 开的 PR 不会直接运行 `pull_request` 的 CI。GitHub 会创建一条等待批准（`action_required`）的运行，维护者在 PR 页面批准后才跑，结果显示在 PR 的检查列表里；手动触发的那次运行只挂在提交上，不显示在 PR 的检查列表里。PR 正文写有这次定时跟踪运行的链接；只有手动触发 CI 成功后，正文才写“已手动触发一次 CI”、这次运行的链接和它测的提交。顺序是先开或同步 PR（还没触发 CI 时正文不写这句），再触发 CI，成功后把这句写进正文；触发失败时这一步失败，正文里没有这句。
 - `propose` 可以重跑，缺哪一步补哪一步：
-  - 查 PR 时用 REST API 的 `head=<所有者>:<分支>`，只认本仓库这个分支开的、打开的 PR，fork 里的同名分支不算。没有打开的 PR（上次没开成或 PR 已关闭）时开一个新的。已有 PR 时，标题或正文和应有的不同就更新；正文第一行是定时跟踪运行的链接，每次运行都不同，比较时不算它，同一版本的 PR 不会每天被改一次。
-  - 是否已触发 CI 按分支当前的提交判断，没触发过才触发，触发后核对运行测的提交。刚派发的运行有时要过几秒才能读到，核对时隔 5 秒重试，最多读 6 次；仍读不到时这一步失败，PR 正文不写 CI 说明。判断前后各读一次分支的提交，期间分支被更新时这一步失败，重跑即可。判断依据是带过滤条件（分支、提交、事件）的运行查询；GitHub 故障时这类查询的结果可能滞后，查不到刚派发的运行，这时重跑会多派发一次 CI，只多耗一次 CI，不会漏测。
+  - 查 PR 时用 REST API 的 `head=<所有者>:<分支>`，只认本仓库这个分支开的、打开的 PR，fork 里的同名分支不算。没有打开的 PR（上次没开成或 PR 已关闭）时开一个新的。PR 合并前定时跟踪每天都会以同一版本重跑：版本相同、PR 已开、分支当前的提交已手动触发过 CI 且 PR 正文里已有这次运行的链接时，什么都不缺，不改 PR 的标题和正文，维护者在 PR 上补写的内容不会被覆盖。其他情况下，已有 PR 的标题或正文和应有的不同就更新；正文第一行是定时跟踪运行的链接，每次运行都不同，比较时不算它。
+  - 是否已触发 CI 按分支当前的提交判断，没触发过才触发。查找时只按 workflow 列出最近 100 次 `ci.yml` 运行，再用 `jq` 按事件（`workflow_dispatch`）、分支和提交筛选：按分支、事件或提交过滤的运行查询（`gh run list --branch`、REST 的 `branch`/`head_sha` 参数）在 GitHub 故障时会滞后，几分钟内查不到刚派发的运行（2026-12-02 实测）。判断前后各读一次分支的提交，期间分支被更新时这一步失败，重跑即可。
+  - 触发时带 `return_run_details`，从响应里取得运行编号；响应里没有编号时按上面的方式查找，隔 5 秒查一次，60 秒内查不到时这一步失败，PR 正文不写 CI 说明。拿到编号后核对这次运行测的提交。刚派发的运行有时要过几秒才能读到，核对时隔 5 秒重试，最多读 6 次；仍读不到时这一步失败，PR 正文不写 CI 说明。
+  - 派发成功但这一步后来失败时，重跑时查找能查到这次运行，不再派发，只把它写进 PR 正文。查找只看最近 100 次 `ci.yml` 运行，派发之后又有 100 次以上的运行时查不到它，重跑会再派发一次，只多耗一次 CI，不会漏测。
   - 推送分支用普通推送，分支在此期间被更新时推送被拒，这一步失败，重跑即可。
   - 维护者关闭某条线的 PR 后，只要目标分支的名单里还没有这条线，下一次定时跟踪仍会为它开 PR。
 - 失败：开 issue“pi <版本> 未通过 CI 测试”，标题和 pi-hostkit 的一致；同标题的 issue 未关闭时追加评论。测试被取消或没有运行时两者都不做。
-- 开 PR（`propose`）和开 issue（`report-failure`）是两个任务，权限写在各任务上：`propose` 有 `contents`、`pull-requests`、`actions` 写权限，`report-failure` 只有 `issues` 写权限，其余任务只有 `contents: read`。脚本显式指定 bash，以 `bash -eo pipefail` 运行，管道中任何一步失败都算失败。开 PR 需要仓库设置里打开“Allow GitHub Actions to create and approve pull requests”。
+- 开 PR（`propose`）和开 issue（`report-failure`）是两个任务，权限写在各任务上：`propose` 有 `contents`、`pull-requests`、`actions` 写权限，`report-failure` 只有 `issues` 写权限，其余任务只有 `contents: read`。脚本显式指定 bash，以 `bash -eo pipefail` 运行，管道中任何一步失败都算失败：查找已派发的 CI 时 `gh run list` 出错，`propose` 失败，不会把 `jq` 的空输出当成还没派发过而再派发一次。开 PR 需要仓库设置里打开“Allow GitHub Actions to create and approve pull requests”。
 - 定时任务只在默认分支运行；公开仓库 60 天没有提交时 GitHub 会自动停用它，需要在 Actions 页面重新启用。Linux auto 启动用户 systemd 实例并要求 cgroup 支持。其他平台的停止保证以 StopReport.coverage 为准；snapshot_visible 只覆盖快照见过的进程，空 leftovers 不能证明整棵进程树没有残留。
 
 停止判定同时核对覆盖范围、leftovers、快照完整性和写者身份。snapshot cleanup 中的发信号错误（如进程退出竞态中的 EPERM）只在最终 verify 独立确认通过、leftovers 为空时可接受；pane 自己的停止或报告复查无法确认时保留尚未释放的写锁。hostkit 恢复 failed/throw 时已经自行解锁，旧共享记录仍留存写者，其他宿主必须再次恢复检查。三种恢复拒绝路径都写入 recovery/ 持久标记并阻止自动重试。边界由 stop-report、writer-recovery 和 recovery-failure 测试固定；核查与解除隔离的完整步骤见 [architecture.md 的“会话写锁”](architecture.md#会话写锁)。
