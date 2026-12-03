@@ -281,7 +281,7 @@ function Banner({ banner }: { banner: BannerState }) {
 
 /**
  * 页面顶部的横幅：按级别（error 在前）排列，同级保持服务端给出的顺序；用户不能关闭，只能展开或收起，默认全部紧凑。
- * 超过 3 条时只显示前 2 条，其余合并为一行“另有 N 条横幅”，点开后全部列出。
+ * 超过 3 条时只显示前 2 条插件横幅，其余合并为一行“另有 N 条横幅”，点开后全部列出；pi-pane 自己的横幅始终显示（见 visibleBanners）。
  */
 export function BannerStack() {
   const list = useStore(banners);

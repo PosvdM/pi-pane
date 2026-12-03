@@ -21,10 +21,17 @@ const LEVEL: Record<BannerState["level"], number> = { error: 0, warning: 1, info
 export function sortBanners(list: BannerState[]): BannerState[] {
   return list.map((b, i) => ({ b, i })).sort((x, y) => LEVEL[x.b.level] - LEVEL[y.b.level] || x.i - y.i).map((x) => x.b);
 }
-/** 超过 3 条且没有展开全部时，只显示前 2 条，其余合并为一行“另有 N 条横幅”。 */
+/** pi-pane 自己的横幅的来源（插件 id 的保留名），如 pi 版本未测过的提示。 */
+export const PANE_SOURCE = "pane";
+/**
+ * 超过 3 条且没有展开全部时，只显示前 2 条插件横幅，其余插件横幅合并为一行“另有 N 条横幅”。
+ * pi-pane 自己的横幅始终显示、不计入这 2 条，插件横幅再多也不会把它挤出默认视图。显示顺序保持 sorted 的顺序。
+ */
 export function visibleBanners(sorted: BannerState[], showAll: boolean): { shown: BannerState[]; folded: number } {
   if (showAll || sorted.length <= 3) return { shown: sorted, folded: 0 };
-  return { shown: sorted.slice(0, 2), folded: sorted.length - 2 };
+  let room = 2;
+  const shown = sorted.filter((b) => b.source === PANE_SOURCE || room-- > 0);
+  return { shown, folded: sorted.length - shown.length };
 }
 
 /** 标题栏最多显示 3 个动作，其余放进“⋯”菜单。 */

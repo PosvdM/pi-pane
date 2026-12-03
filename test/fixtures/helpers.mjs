@@ -23,13 +23,18 @@ export async function until(fn, ms = 10_000, interval = 25) {
 let pi;
 export async function piInstall() {
   pi ??= await locatePi(process.env.PI_PACKAGE ? { piPath: process.env.PI_PACKAGE } : {});
-  if (!pi.supported) throw new Error(`驱动集成测试要求 pi 1.5.x 或 1.6.x，当前为 ${pi.version}`);
+  if (!pi.supported) throw new Error(`驱动集成测试要求 pi 1.5.0 及以上的正式版，当前为 ${pi.version}`);
   // CI 按矩阵安装指定版本的 pi，断言测试实际使用的就是该版本。
   // 变量已设置但为空通常说明矩阵或脚本展开失败，不按未指定版本处理。
   const expected = process.env.HOSTKIT_TEST_PI_VERSION;
   if (expected === "") throw new Error("HOSTKIT_TEST_PI_VERSION 已设置但为空，请指定 pi 版本或取消该变量");
   if (expected !== undefined && pi.version !== expected) throw new Error(`HOSTKIT_TEST_PI_VERSION 要求 pi ${expected}，实际找到 ${pi.version}（${pi.packageDir}）`);
   return pi;
+}
+/** 只含该 pi 所在次版本线的已测名单：一般测试按“已测过”启动服务端，不出现版本横幅；未测过的行为由 pi-version 测试覆盖。 */
+export function testedAs(install) {
+  const [major, minor] = install.version.split(".");
+  return { [`${major}.${minor}`]: install.version };
 }
 export async function piFixture(script = { turns: [] }) {
   // 必须在修改 HOME 前定位 pi，避免隔离目录遮住官方安装。

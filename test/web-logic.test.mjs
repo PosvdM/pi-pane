@@ -435,6 +435,15 @@ test("横幅排序与折叠、标题栏动作上限、侧栏宽度范围", () =>
   assert.deepEqual(visibleBanners(sorted, false), { shown: sorted.slice(0, 2), folded: 2 });
   assert.deepEqual(visibleBanners(sorted, true), { shown: sorted, folded: 0 });
   assert.deepEqual(visibleBanners(sorted.slice(0, 3), false), { shown: sorted.slice(0, 3), folded: 0 }, "3 条以内全部显示");
+  // pi-pane 自己的横幅（来源 pane）不计入前 2 条，排在插件横幅之后也始终显示。
+  const pane = { ...b("pi-version", "warning"), source: "pane" };
+  const mixed = sortBanners([b("w1", "warning"), b("w2", "warning"), b("w3", "warning"), pane]);
+  assert.deepEqual(mixed.map((x) => x.id), ["w1", "w2", "w3", "pi-version"]);
+  assert.deepEqual(visibleBanners(mixed, false), { shown: [mixed[0], mixed[1], pane], folded: 1 });
+  const errors = sortBanners([pane, b("e1", "error"), b("e2", "error"), b("e3", "error"), b("i", "info")]);
+  assert.deepEqual(visibleBanners(errors, false).shown.map((x) => x.id), ["e1", "e2", "pi-version"]);
+  assert.equal(visibleBanners(errors, false).folded, 2);
+  assert.deepEqual(visibleBanners(errors, true), { shown: errors, folded: 0 });
   assert.deepEqual(splitActions([1, 2, 3, 4, 5]), { shown: [1, 2, 3], more: [4, 5] });
   assert.deepEqual([100, 240, 300, 480, 900, NaN].map(clampSidebar), [240, 240, 300, 480, 480, 280]);
 });

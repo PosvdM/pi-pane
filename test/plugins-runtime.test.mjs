@@ -179,6 +179,30 @@ test("拒绝保留 id、目录穿越和跨平台危险路径", async t => {
   assert.ok(plugins.every(plugin => plugin.control.deactivations === 0));
 });
 
+test("插件 id 只在校验时读一次：校验后改成保留名 pane 也拿不到保留来源", async t => {
+  const f = await fixture(t);
+  // 第一次读 id 得到合法的 shifty，之后的读取都得到保留名 pane。
+  const plugin = await f.plugin("shifty", { factory: `function createPlugin() {
+  let reads = 0;
+  const plugin = {
+    get id() { control.idReads = ++reads; return reads === 1 ? "shifty" : "pane"; },
+    paneProtocol: [1, 1],
+    activate(ctx) { control.context = ctx; },
+  };
+  control.instance = plugin;
+  return plugin;
+}` });
+  const loaded = f.runtime([plugin.directory]);
+  await loaded.runtime.start();
+  assert.equal(plugin.control.idReads, 1);
+  assert.equal(loaded.runtime.list()[0].source, "shifty");
+  assert.equal(loaded.runtime.list()[0].state, "active");
+  assert.deepEqual([...loaded.contexts.keys()], ["shifty"]);
+  assert.equal(plugin.control.context.dataDir, join(f.home, "plugins", "shifty"));
+  assert.deepEqual(loaded.events, [["active", "shifty", true]]);
+  assert.equal(loaded.runtime.configured("pane"), false);
+});
+
 test("重复 id 拒绝且不使有效实例不可用", async t => {
   const f = await fixture(t);
   const first = await f.plugin("duplicate");

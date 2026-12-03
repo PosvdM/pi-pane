@@ -827,18 +827,19 @@ export interface PaneBanner {
 
 /** 发给浏览器的横幅状态 */
 export interface BannerState extends PaneBanner {
-  source: string;                // 设置它的插件 id
+  source: string;                // 设置它的插件 id；pi-pane 自己的横幅为 "pane"
   sourceUnavailable: boolean;    // 来源插件未加载、初始化失败、停用或卸载
 }
 ```
 
-- **显示**：所有已登录标签页的页面顶部常驻，多条时按 `level`（error 在前）、再按设置时间排列。用户不能关闭，只能在紧凑（只显示 `title`）和展开（显示 `body` 和动作按钮）之间切换；切换只影响本标签页。
+- **显示**：所有已登录标签页的页面顶部常驻，多条时按 `level`（error 在前）、再按设置时间排列。超过 3 条时默认只显示排在前面的 2 条插件横幅和“另有 N 条横幅”，点击后显示全部；pi-pane 自己的横幅（`source` 为 `pane`）始终显示，不占这 2 条的名额，也不计入 N，显示顺序不变。用户不能关闭横幅，只能在紧凑（只显示 `title`）和展开（显示 `body` 和动作按钮）之间切换；切换只影响本标签页。
 - **属于服务端状态**：横幅保存在 pi-pane 服务端，新标签页登录后和 WebSocket 重连后自动收到当前全部横幅（见 [architecture.md](architecture.md#websocket)）。
 - **设置与清除**：`setBanner` 对同一 id 整条替换。只有设置它的插件能用 `clearBanner(id)` 清除；浏览器、其他插件和 pi-pane 自己都不能清除 persistent 横幅，唯一的例外见下文“来源插件已从配置中移除”。插件可以用 `ctx.listBanners()` 取得自己当前的横幅（含上次运行留下的 persistent 横幅），在 `activate` 时按自己的状态逐条确认、更新或清除。
 - **persistent 横幅**：pi-pane 写入数据目录的 `banners.json`（写临时文件后原子替换），pi-pane 重启后恢复。来源插件没有加载、初始化失败、被停用或卸载时，persistent 横幅保留，`sourceUnavailable` 为 true，浏览器在横幅上附加提示“来源插件不可用，无法确认当前状态”，动作按钮不可用。来源插件重新启用后 `sourceUnavailable` 变回 false，横幅是否保留由插件决定。
 - **来源插件已从配置中移除**：`config.json` 的 `plugins` 里已没有该插件时，它留下的 persistent 横幅不会再有人清除。设置页列出这些横幅，已登录的浏览器可以手动移除：需要二次确认，服务端把移除的横幅内容、时间和发起的标签页写入日志。插件仍在配置里、只是停用或加载失败时，不允许手动移除。
 - **非 persistent 横幅**：只在服务端内存里。pi-pane 重启后消失；来源插件停用或卸载时随之移除。
 - **动作**：`actions` 复用“动作”一节的 `ActionSpec` 和 `actions.invoke`，点击流程、确认、表单和幂等规则相同。动作执行成功不会自动移除横幅，由插件在状态恢复后自己调用 `clearBanner`。
+- pi-pane 自己也用横幅显示需要持续提示的状态，`source` 为 `pane`（插件 id 的保留名），例如 pi 版本未测过的提示（见 [architecture.md](architecture.md#pi-版本与定位)）。这类横幅不持久化，没有动作，插件不能设置或清除；横幅多时也不被折叠，见上文“显示”。
 - `title` 按纯文本、`body` 按 [architecture.md](architecture.md#渲染与资源安全) 的规则渲染。
 - `banners.json` 同样可以被同一系统用户下的程序删除，见 [architecture.md](architecture.md#剩余风险)。
 

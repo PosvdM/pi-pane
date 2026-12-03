@@ -207,7 +207,8 @@ export class PluginRuntime {
       const metadata = await this.run(entry, "解析入口", () => this.metadata(entry.view.locator));
       this.report("info", `插件 ${entry.view.locator} 解析到 ${metadata.directory}，版本 ${metadata.version}，入口 ${metadata.entry}`);
       const module = await this.run(entry, "导入入口", () => import(pathToFileURL(metadata.entry).href));
-      const plugin = await this.run(entry, "createPlugin", () => {
+      // 插件 id 只在这里读一次，校验通过后一律用保存下来的值：实例的 id 之后再变（如 getter 改返回保留名 pane），也拿不到别的来源。
+      const { plugin, id } = await this.run(entry, "createPlugin", () => {
         if (typeof module.default !== "function") throw new Error("插件必须默认导出同步 createPlugin 工厂");
         const instance: unknown = module.default();
         if (instance && typeof instance === "object" && "then" in instance && typeof instance.then === "function") {
@@ -216,32 +217,33 @@ export class PluginRuntime {
         }
         if (!instance || typeof instance !== "object") throw new Error("插件工厂未返回实例");
         const plugin = instance as PanePlugin;
-        if (!validSource(plugin.id)) throw new Error("插件 id 无效或属于保留名称");
-        entry.view.source = plugin.id;
+        const id: unknown = plugin.id;
+        if (!validSource(id)) throw new Error("插件 id 无效或属于保留名称");
+        entry.view.source = id;
         const name = plugin.displayName;
         if (typeof name === "string" && name.trim().length >= 1 && name.length <= 64) entry.view.displayName = name.trim();
-        else if (name !== undefined) this.report("warn", `插件 ${plugin.id} 的 displayName 无效，界面改为显示 id`);
-        this.sources.set(entry.view.locator, plugin.id);
-        if (this.owners.has(this.key(plugin.id))) throw new Error(`插件 id 重复：${plugin.id}`);
-        this.owners.set(this.key(plugin.id), entry);
+        else if (name !== undefined) this.report("warn", `插件 ${id} 的 displayName 无效，界面改为显示 id`);
+        this.sources.set(entry.view.locator, id);
+        if (this.owners.has(this.key(id))) throw new Error(`插件 id 重复：${id}`);
+        this.owners.set(this.key(id), entry);
         // 在工厂返回的同一轮执行中登记实例，关闭时才能清理它。
         entry.plugin = plugin;
-        return plugin;
+        return { plugin, id };
       });
       // 元数据和实例同时约束版本，不能让实例扩大包声明的范围。
       entry.view.paneProtocol = negotiateProtocol(plugin.paneProtocol, [metadata.protocol, metadata.protocol]);
       if (typeof plugin.activate !== "function") throw new Error("插件缺少 activate 方法");
       await this.run(entry, "保存来源", () => this.persistSources());
-      const dataDir = join(this.home, "plugins", plugin.id);
+      const dataDir = join(this.home, "plugins", id);
       await this.run(entry, "创建数据目录", () => ensurePrivateDir(dataDir));
       const context = await this.run(entry, "创建上下文", () => this.options.createContext(
-        plugin.id, entry.view.paneProtocol!, dataDir, () => entry.current && !this.closed,
+        id, entry.view.paneProtocol!, dataDir, () => entry.current && !this.closed,
       ));
       await this.run(entry, "activate", () => plugin.activate(context));
       if (!entry.current || this.closed) return;
       entry.view.state = "active";
-      this.notify("onActive", plugin.id);
-      this.report("info", `插件 ${plugin.id} 已激活`);
+      this.notify("onActive", id);
+      this.report("info", `插件 ${id} 已激活`);
     } catch (error) {
       if (entry.current) {
         this.fence(entry, "failed", message(error));
