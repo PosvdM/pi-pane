@@ -4,7 +4,7 @@
 
 需要 Node.js 24 及以上、npm、pi 1.5.0 及以上的正式版和原生模块编译工具链。Windows 使用带 C++ 工作负载的 Visual Studio Build Tools；macOS 使用 Xcode Command Line Tools；Linux 使用 Python 3、gcc 和 make。
 
-`npm ci` 安装固定 git 提交的 pi-hostkit，依赖的 prepare 脚本构建 TypeScript 和原生模块。本仓库固定到 `d3bbd73450eceee36bf49a41885e02e824418d2f`，其支持的 pi 版本为 `>=1.5.0`（不含预发布版），并提供未测过版本用的 `checkPiRules`；路径并发创建复核、Linux 进程状态有界重读及 Windows Job 退出可见性由 hostkit 处理。没有 npm 发布包，也不要求本地链接其他仓库。
+`npm ci` 安装固定 git 提交的 pi-hostkit，依赖的 prepare 脚本构建 TypeScript 和原生模块。本仓库固定到 `2aed137c8d4819d59de060d2ccadb98e23c2d7d3`，其支持的 pi 版本为 `>=1.5.0`（不含预发布版），并提供未测过版本用的 `checkPiRules`；路径并发创建复核、Linux 进程状态有界重读及 Windows Job 退出可见性由 hostkit 处理。没有 npm 发布包，也不要求本地链接其他仓库。
 
 | 命令 | 用途 |
 | --- | --- |

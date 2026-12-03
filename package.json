@@ -18,7 +18,7 @@
     "start": "node packages/server/dist/cli.js"
   },
   "dependencies": {
-    "pi-hostkit": "github:PosvdM/pi-hostkit#d3bbd73450eceee36bf49a41885e02e824418d2f",
+    "pi-hostkit": "github:PosvdM/pi-hostkit#2aed137c8d4819d59de060d2ccadb98e23c2d7d3",
     "ws": "^8.18.3",
     "busboy": "^1.6.0",
     "image-size": "^2.0.2"
