@@ -243,7 +243,8 @@ for (const kind of ["stop", "close"]) {
 test("取回草稿 Chrome 待放回的草稿在服务端同端口重启、重新打开后回到原会话输入框", { timeout: 150_000 }, async t => {
   const s = await setup(t, replyScript("预热完成"), {
     serverOptions,
-    allowedErrors: [/net::ERR_INTERNET_DISCONNECTED/, /net::ERR_CONNECTION_REFUSED/, /WebSocket connection to .* failed/],
+    // 旧页在服务端重启后自动重连，重新取快照之前按旧的托管状态查询会话 B，新实例尚未登记 B，返回 404；页面忽略这次查询。
+    allowedErrors: [/net::ERR_INTERNET_DISCONNECTED/, /net::ERR_CONNECTION_REFUSED/, /WebSocket connection to .* failed/, /status of 404 \(Not Found\)/],
   }); if (!s) return;
   const { page, context, fixture } = s;
   const b = await create(s, "重启乙");
