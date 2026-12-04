@@ -16,7 +16,7 @@ export default function createPlugin() {
   const operations = new Map();    // 幂等键 → { digest, result | promise }
   const handled = new Map();       // formId → revision
   const forms = new Map();
-  const calls = { invoke: [], submit: [], send: [], abort: 0, resolveForm: 0, presence: [], subscribe: [] };
+  const calls = { invoke: [], submit: [], send: [], abort: 0, resolveForm: 0, subscribe: [] };
   let slowRelease;
   let noteRelease;
   let sendRelease;
@@ -127,7 +127,7 @@ export default function createPlugin() {
   return {
     id: "uitest",
     displayName: "测试插件",
-    paneProtocol: [1, 1],
+    paneProtocol: [1, 2],
     async activate(context) { ctx = context; },
     async deactivate() { treeListeners.clear(); for (const s of sessions.values()) s.listeners.clear(); },
     tree: {
@@ -258,15 +258,8 @@ export default function createPlugin() {
           handled.set(req.formId, req.revision);
           // pending 表单：插件受理后仍在处理，之后用同一个键查询得到 finishPending 给出的结果。
           if (form.pending) return { status: "pending", message: "等待处理" };
-          if (form.presence) {
-            try {
-              const proof = await ctx.userPresence.confirm({ title: "确认答复", summary: "答复 **" + form.title + "**", payload: { formId: form.id, outcome: req.outcome }, origin, timeoutMs: form.presence });
-              calls.presence.push({ formId: form.id, deviceId: proof.deviceId });
-            } catch (error) {
-              handled.delete(req.formId);
-              return { status: "failed", message: "确认失败：" + (error?.code ?? error?.message) };
-            }
-          }
+          // fail 表单：插件拒绝这次提交，表单保留。
+          if (form.fail) { handled.delete(req.formId); return { status: "failed", message: form.fail }; }
           forms.delete(req.formId); ctx.formRemoved(req.formId, "handled");
           return { status: "accepted", message: "已提交" };
         });

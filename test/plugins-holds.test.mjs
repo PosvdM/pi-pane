@@ -3,17 +3,17 @@ import assert from "node:assert/strict";
 import { mkdir, writeFile, utimes } from "node:fs/promises";
 import path from "node:path";
 import { piFixture, until, delay } from "./fixtures/helpers.mjs";
-import { startServer, pair, open, control, snapshot } from "./fixtures/client.mjs";
+import { startServer, open, control, snapshot } from "./fixtures/client.mjs";
 
 const script = { fallback: { segments: [{ type: "text", text: "插件保活测试完成" }] } };
-async function idle(server, token, id) {
+async function idle(server, id) {
   return until(async () => {
-    const current = await snapshot(server, token, id);
+    const current = await snapshot(server, id);
     return current.status === "idle" && current.inFlight.phase === "idle" && current;
   }, 20000);
 }
-async function send(server, token, current, command) {
-  const result = await control(server, token, current, command);
+async function send(server, current, command) {
+  const result = await control(server, current, command);
   assert.equal(result.code, 200, JSON.stringify(result));
   assert.equal(result.value.status, "accepted", JSON.stringify(result));
   assert.notEqual(result.value.response?.success, false, JSON.stringify(result));
@@ -34,8 +34,8 @@ test("插件主会话适配区分历史与托管，未打开的 hold 在启动�
   const fixture = await piFixture(script);
   const server = await startServer(fixture, { idleReclaimMs: 5 });
   try {
-    const token = await pair(server);
-    await open(server, token, fixture);
+    
+    await open(server, fixture);
     const api = server.sessions.mainSessions("test-plugin");
     const otherApi = server.sessions.mainSessions("another-plugin");
     const id = "plugin-history";
@@ -62,7 +62,7 @@ test("插件主会话适配区分历史与托管，未打开的 hold 在启动�
     assert.ok(server.sessions.catalog().some((entry) => entry.id === id));
     assert.deepEqual(api.list(), []);
 
-    const opened = await open(server, token, fixture, { sessionFile: file });
+    const opened = await open(server, fixture, { sessionFile: file });
     assert.equal(opened.ref.id, id);
     assert.equal(opened.readonly, true);
     assert.deepEqual(opened.holds, [
@@ -72,9 +72,9 @@ test("插件主会话适配区分历史与托管，未打开的 hold 在启动�
     assert.equal(api.get(id).hosted, false);
     assert.deepEqual(api.list(), []);
     assert.equal(server.sessions.records.get(id).handle, undefined);
-    const sent = await send(server, token, opened, { type: "prompt", message: "验证预登记保活" });
+    const sent = await send(server, opened, { type: "prompt", message: "验证预登记保活" });
     assert.equal(sent.ref.id, id);
-    await idle(server, token, id);
+    await idle(server, id);
     assert.deepEqual(api.list().map((info) => info.ref.id), [id]);
     assert.equal(api.get(id).hosted, true);
     assert.ok(observations.some(({ info }) => info?.hosted));
@@ -84,17 +84,17 @@ test("插件主会话适配区分历史与托管，未打开的 hold 在启动�
     await server.sessions.reclaim();
     assert.equal(api.get(id).hosted, true);
     releaseFirst();
-    assert.deepEqual((await snapshot(server, token, id)).holds, [{ source: "another-plugin", reason: "保留插件上下文" }]);
+    assert.deepEqual((await snapshot(server, id)).holds, [{ source: "another-plugin", reason: "保留插件上下文" }]);
     await delay(10);
     await server.sessions.reclaim();
     assert.equal(api.get(id).hosted, true);
     releaseSecond();
-    assert.deepEqual((await snapshot(server, token, id)).holds, []);
+    assert.deepEqual((await snapshot(server, id)).holds, []);
     await delay(10);
     await server.sessions.reclaim();
     assert.equal(api.get(id).hosted, false);
     assert.deepEqual(api.list(), []);
-    assert.equal((await snapshot(server, token, id)).readonly, true);
+    assert.equal((await snapshot(server, id)).readonly, true);
     assert.ok(observations.at(-1).info && !observations.at(-1).info.hosted);
     offBad(); off();
     const count = observations.length;
@@ -109,36 +109,36 @@ test("插件 hold 的关闭确认清空保活，旧 release 不影响随后登�
   const fixture = await piFixture(script);
   const server = await startServer(fixture);
   try {
-    const token = await pair(server);
+    
     const api = server.sessions.mainSessions("test-plugin");
-    const sent = await send(server, token, await open(server, token, fixture),
+    const sent = await send(server, await open(server, fixture),
       { type: "prompt", message: "等待关闭确认" });
     const id = sent.ref.id;
-    await idle(server, token, id);
+    await idle(server, id);
     const releaseFirst = api.hold({ source: "pane", id }, "插件任务一");
     const releaseSecond = api.hold({ source: "pane", id }, "插件任务二");
-    const held = await snapshot(server, token, id);
-    const refused = await control(server, token, held, { type: "close" });
+    const held = await snapshot(server, id);
+    const refused = await control(server, held, { type: "close" });
     assert.equal(refused.code, 409, JSON.stringify(refused));
     assert.equal(refused.value.error, "holdsConfirmation");
     assert.equal(api.get(id).hosted, true);
-    assert.equal((await snapshot(server, token, id)).holds.length, 2);
-    const closed = await control(server, token, await snapshot(server, token, id), { type: "close", confirmHolds: true });
+    assert.equal((await snapshot(server, id)).holds.length, 2);
+    const closed = await control(server, await snapshot(server, id), { type: "close", confirmHolds: true });
     assert.equal(closed.code, 200, JSON.stringify(closed));
     assert.equal(closed.value.status, "done");
     assert.equal(api.get(id).hosted, false);
-    assert.deepEqual((await snapshot(server, token, id)).holds, []);
+    assert.deepEqual((await snapshot(server, id)).holds, []);
     let changes = 0;
     const off = api.onChange(() => { changes++; });
     const releaseFresh = api.hold({ source: "pane", id }, "关闭后登记");
     assert.equal(changes, 1);
     releaseFirst(); releaseSecond(); releaseFirst();
     assert.equal(changes, 1);
-    assert.deepEqual((await snapshot(server, token, id)).holds,
+    assert.deepEqual((await snapshot(server, id)).holds,
       [{ source: "test-plugin", reason: "关闭后登记" }]);
     releaseFresh(); releaseFresh();
     assert.equal(changes, 2);
-    assert.deepEqual((await snapshot(server, token, id)).holds, []);
+    assert.deepEqual((await snapshot(server, id)).holds, []);
     assert.deepEqual(api.list(), []);
     off();
   } finally { await server.close(); await fixture.cleanup(); }
@@ -148,23 +148,23 @@ test("主会话 new/rebind 保活留在原 id，新会话可在原 hold 仍存�
   const fixture = await piFixture(script);
   const server = await startServer(fixture, { idleReclaimMs: 5 });
   try {
-    const token = await pair(server);
+    
     const api = server.sessions.mainSessions("test-plugin");
-    const sent = await send(server, token, await open(server, token, fixture),
+    const sent = await send(server, await open(server, fixture),
       { type: "prompt", message: "原会话" });
     const oldId = sent.ref.id;
-    await idle(server, token, oldId);
+    await idle(server, oldId);
     const releaseOld = api.hold({ source: "pane", id: oldId }, "只保活原会话");
-    const before = await snapshot(server, token, oldId);
-    await send(server, token, before, { type: "new_session" });
+    const before = await snapshot(server, oldId);
+    await send(server, before, { type: "new_session" });
     const currentInfo = await until(() => api.list().find((info) => info.ref.id !== oldId));
     const newId = currentInfo.ref.id;
     assert.notEqual(newId, oldId);
-    const current = await idle(server, token, newId);
+    const current = await idle(server, newId);
     assert.notEqual(current.cursor.epoch, before.cursor.epoch);
     assert.deepEqual(current.holds, []);
     assert.equal(current.readonly, false);
-    const previous = await snapshot(server, token, oldId);
+    const previous = await snapshot(server, oldId);
     assert.equal(previous.readonly, true);
     assert.deepEqual(previous.holds, [{ source: "test-plugin", reason: "只保活原会话" }]);
     assert.equal(api.get(oldId).hosted, false);
@@ -172,11 +172,11 @@ test("主会话 new/rebind 保活留在原 id，新会话可在原 hold 仍存�
     await delay(10);
     await server.sessions.reclaim();
     assert.equal(api.get(newId).hosted, false);
-    assert.equal((await snapshot(server, token, oldId)).holds.length, 1);
+    assert.equal((await snapshot(server, oldId)).holds.length, 1);
     const releaseNew = api.hold({ source: "pane", id: newId }, "新会话保活");
     releaseOld();
-    assert.deepEqual((await snapshot(server, token, oldId)).holds, []);
-    assert.deepEqual((await snapshot(server, token, newId)).holds,
+    assert.deepEqual((await snapshot(server, oldId)).holds, []);
+    assert.deepEqual((await snapshot(server, newId)).holds,
       [{ source: "test-plugin", reason: "新会话保活" }]);
     releaseNew();
   } finally { await server.close(); await fixture.cleanup(); }

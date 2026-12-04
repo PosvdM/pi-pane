@@ -10,7 +10,7 @@ pi-pane 是 pi 的轻量 Web 界面。服务端为每个打开的主会话拉起
 
 - **基座是 pi**（`@earendil-works/pi-coding-agent` 1.5.0 及以上的正式版），不重写 Agent 运行时、Provider、压缩。
 - **每个主会话一个 `pi --mode rpc` 子进程**。一个会话的工具卡死或崩溃只影响它自己。只实现这一种会话驱动，保留 `SessionDriver` 接口。
-- **界面只是界面**：pi-pane 不认识“子代理”“会议”，只提供会话树、面板、动作、表单、通知、用户在场确认这些通用接口。
+- **界面只是界面**：pi-pane 不认识“子代理”“会议”，只提供会话树、面板、动作、表单、通知这些通用接口。
 - **轻量**：前端打包目标 300 KiB（gzip，不含图片资源）以内；不做终端、Git、文件编辑器等功能（见“明确不做”）。
 - **只在本机使用**：只监听 `127.0.0.1`。
 - **三平台**：Windows、macOS、Linux 同时支持。和平台有关的部分放在共享包 `pi-hostkit` 里（见“平台支持”）。
@@ -19,7 +19,7 @@ pi-pane 是 pi 的轻量 Web 界面。服务端为每个打开的主会话拉起
 
 - 支持的 pi 版本没有上限：不低于 1.5.0 的正式版都能运行，再分“已测过”和“未测过”。低于 1.5.0、预发布版和版本号解析不了的 pi 不支持，判断由 hostkit 的 `locatePi` 给出（`supported` 与 `unsupportedReason`）。本文中“依据”指向的文件以 1.5.0 为准，路径相对于 pi 的包目录；之后版本行为不同的地方在相应位置注明。
 - 已测名单是 `packages/server/pi-versions.json`，格式为 `{ "tested": { "1.5": "1.5.0", ... } }`：键是次版本线，值是在三平台 CI 上实际通过的确切版本（只写 `x.y.z`），同一次版本线上的补丁版本都算已测过。判断是否已测过时，版本号按 SemVer 2.0.0 解析（是否受支持仍由 hostkit 判断），带构建元数据的正式版（如 `1.7.0+build.5`）按它的次版本线判断，预发布版不算已测过。服务端启动时读这个文件（`packages/server/src/pi-version.ts`），CI 读同一个文件，见 [development.md 的“CI 与平台边界”](development.md#ci-与平台边界)。
-- pi 未测过时 pi-pane 照常运行，终端打一行警告，浏览器顶部显示一条常驻横幅，写明 pi 版本和“未测过”。横幅的 `source` 为 `pane`（插件 id 的保留名）、`id` 为 `pi-version`，经登录和重连时的 `banners` 帧送到浏览器，内容变化时推 `banner` 帧，界面上的来源标为 pi-pane。插件横幅多时它也不被折叠（见 [plugin-api.md 的“横幅”](plugin-api.md#横幅)）。它不持久化，每次启动按当时的 pi 重新判断。
+- pi 未测过时 pi-pane 照常运行，终端打一行警告，浏览器顶部显示一条常驻横幅，写明 pi 版本和“未测过”。横幅的 `source` 为 `pane`（插件 id 的保留名）、`id` 为 `pi-version`，经连接和重连时的 `banners` 帧送到浏览器，内容变化时推 `banner` 帧，界面上的来源标为 pi-pane。插件横幅多时它也不被折叠（见 [plugin-api.md 的“横幅”](plugin-api.md#横幅)）。它不持久化，每次启动按当时的 pi 重新判断。
 - 未测过时还调用 hostkit 的 `checkPiRules`，用 hostkit 的差分测试向量当场比对这个 pi 的路径规则和参数解析。核对可能要等子进程，所以在 `locatePi` 之后放到后台进行，不推迟取实例锁、恢复会话和监听端口。核对结束前，横幅和终端警告写明正在核对；结束后服务端替换横幅，推给已登录的浏览器。结果不是 `ok`（`mismatch` 或 `unverifiable`，核对抛错也按 `unverifiable` 处理）时，横幅标题加上一句“会话写锁依赖的参数解析可能和这个版本的 pi 不一致”，展开后列出前 5 项不一致的内容，终端补打一行同样内容的警告。pi-pane 不因此拒绝运行。已测过的版本不做这项核对。启动在核对开始后失败（如实例锁已被占用）时，hostkit 没有取消核对的接口，核对在后台跑完，结果直接丢弃；服务端关闭后才结束的核对也不再更新横幅。
 - 定位用 hostkit 的 `locatePi`：先看 `~/.pi/pane/config.json` 的 `piPath`（pi 包目录或 `cli.js` 的路径），再看 pi 官方安装脚本（`install.sh`、`install.ps1`）的安装目录（默认 `~/.pi/agent/install`，由其中的 `current-version` 指定当前版本），最后看全局 npm 根目录（`npm root -g`）下的 `@earendil-works/pi-coding-agent`。查找顺序、版本检查和 Windows 上调用 `npm` 的方式以 [pi-hostkit 设计文档的“定位 pi”](https://github.com/PosvdM/pi-hostkit/blob/main/docs/design.md#定位-pi)为准。
 - 入口是 `package.json` 的 `bin.pi`（1.5.x 到 1.7.x 中为 `dist/bundle/cli.js`）。pi 不支持或找不到 pi 时，pi-pane 拒绝启动，在终端说明原因（版本过低、预发布版或无法识别的版本号）。
@@ -32,7 +32,7 @@ pi-pane 是 pi 的轻量 Web 界面。服务端为每个打开的主会话拉起
    │ HTTP 命令 + 一条 WebSocket（只连 http://127.0.0.1:<port>）
    ▼
 pi-pane 服务端（server）
- ├─ 鉴权、静态文件、WebSocket 事件分发
+ ├─ 请求来源校验、静态文件、WebSocket 事件分发
  ├─ 会话托管：SessionDriver（每个主会话一个 pi RPC 子进程）
  │    └─ 子进程里加载用户自己的 pi 扩展 + pane-bridge 扩展
  ├─ 只读会话读取：不拉起进程，直接解析会话文件
@@ -43,10 +43,10 @@ pi-pane 服务端（server）
 
 | 包 | 职责 |
 | --- | --- |
-| `packages/server` | 服务端：会话托管、RPC 驱动、只读解析、鉴权、WebSocket、附件；插件宿主属于 M3 |
-| `packages/web` | Vite + Preact 前端：会话树（主会话与插件节点）、聊天视图、输入框与图片占位符、斜杠命令、扩展对话框、模型与思考级别、设备密钥；插件的会话视图、面板、待处理区、横幅、通知与在场确认 |
+| `packages/server` | 服务端：会话托管、RPC 驱动、只读解析、请求来源校验、WebSocket、附件；插件宿主属于 M3 |
+| `packages/web` | Vite + Preact 前端：会话树（主会话与插件节点）、聊天视图、输入框与图片占位符、斜杠命令、扩展对话框、模型与思考级别；插件的会话视图、面板、待处理区、横幅与通知 |
 | `packages/bridge-extension` | 加载进每个主会话的 pi 扩展（pane-bridge），见“pane-bridge” |
-| `packages/plugin-api` | `@pi-pane/plugin-api`：插件接口和 pane 协议 v1 的 TypeScript 类型，按 [plugin-api.md](plugin-api.md) 导出；插件把它作为 peer 依赖 |
+| `packages/plugin-api` | `@pi-pane/plugin-api`：插件接口和 pane 协议当前版本（v2）的 TypeScript 类型，按 [plugin-api.md](plugin-api.md) 导出；插件把它作为 peer 依赖 |
 | `pi-hostkit`（外部依赖） | 平台相关的共享实现，见“平台支持” |
 
 前端使用 Vite + Preact，以控制打包体积；模块职责与运行时约束见 [development.md 的“前端结构”](development.md#前端结构)。
@@ -205,7 +205,7 @@ pi 决定信任的顺序（依据：`dist/core/project-trust.js` 的 `resolvePro
 
 - 拉起一个会话之前，服务端用 pi 导出的 `hasTrustRequiringProjectResources(cwd)` 和 `ProjectTrustStore`（依据：`dist/index.d.ts` 第 28 行）判断该目录是否有需要信任的资源、是否已有保存的决定。注意：没有资源的目录，如果 `trust.json` 里记的是 false，同样当作不信任。有资源且没有保存的决定时，浏览器显示“是否信任项目 <cwd>？”，选项为“信任”“不信任”和“记住此选择”。这一步发生在用户打开或新建会话的那个标签页里，用户一定在场。
 - 决定不用 `--approve`/`--no-approve` 传给 pi：命令行覆盖对该进程内所有目录生效，进程内切换到别的项目时也会沿用。服务端把“目录 → `{ trusted, remember }`”放进 pane-bridge 的启动配置（随回连通道的兑换响应下发），比较路径前先做 `realpath`（例如 macOS 上系统临时目录 `event.cwd` 在 `/private/var` 与 `/var` 的符号链接差异）；pane-bridge 的 `project_trust` 处理器只对匹配的目录返回这个决定，返回值按 pi 的类型 `{ trusted: "yes" | "no" | "undecided", remember?: boolean }`（依据：`dist/core/extensions/types.d.ts` 第 558–562 行）；`remember: true` 时由 pi 写入 `trust.json`。
-- 用户关闭询问框或没有作答时，处理器返回 `"undecided"`。回答或超时后向全部已鉴权浏览器广播 `{type:"project_trust_resolved",id}`，关闭其他标签页的同一询问框。
+- 用户关闭询问框或没有作答时，处理器返回 `"undecided"`。回答或超时后向全部已连接的浏览器广播 `{type:"project_trust_resolved",id}`，关闭其他标签页的同一询问框。
 - 同一 pi-pane 运行期间对同一目录的回答缓存在服务端内存里（未勾选“记住”时只对本次运行有效），重新拉起时不再询问。
 
 **补充：进程内切换到新目录**
@@ -255,11 +255,11 @@ pane-bridge 返回 `"undecided"`，或它的决定被更早加载的扩展抢先
   - 收养已关闭标签页的草稿：输入框挂载（打开会话）、页面回到前台（`visibilitychange`）和等到另一个标签页关闭（见下一条）时，扫描本会话其他 tabId 的键，对每个键不等待地试取锁 `pi-pane.tab.<那个 tabId>`。取不到说明那个标签页仍开着，跳过；取得说明它已关闭，在锁内重新读取（可能已被别的标签页收养走），把内容接到本页输入框，收养的内容在前、本页原有内容在后，用空行分隔，先写入本页的键，成功后才删除原键，并提示“已关闭的标签页中这个会话的草稿已放入输入框”。本页写入失败时不删除原键，内容留在页面内存中（照写入失败处理），之后不重复收养同一内容；本页草稿下次写入成功时，在原主的锁内（不等待）核对原键的值仍是收养时读到的那份后删除，取不到锁或值已变化时不删，值变化的原键按新内容重新收养。旧版没有 tabId 的共用键 `pi-pane.draft.<会话 id>` 当作没有主人的键，在锁 `pi-pane.adopt.<编码后的会话 id>` 内同样收养，不提示。刷新中的标签页在旧页面释放锁之后、新页面取得锁之前，它的草稿可能被另一个打开同一会话的标签页收养，这时草稿出现在收养者的输入框中，不会丢失。
   - 等待其他标签页关闭：扫描时因仍开着而跳过的标签页，以及经 `storage` 事件看到新写入本会话草稿键的标签页，本页在它的锁 `pi-pane.tab.<tabId>` 上排一个等待请求（输入框卸载或切换会话时用 `AbortSignal` 撤销）。那个标签页关闭后本页立即取得锁、随即释放，等 3 秒（`ADOPT_SETTLE_MS`）后再扫描收养。用户关闭前台标签页、接替显示的标签页在它释放锁之前就已回到前台时，草稿由此及时收养，不必再切换会话或标签页。那个标签页只是在刷新时，新页面在这 3 秒内重新取得同一个锁，扫描时跳过，草稿留在刷新后的页面中；新页面超过 3 秒才取得锁时草稿被收养到本页，不会丢失。
   - pi-pane 只服务规范源 `http://127.0.0.1:<port>`（见“规范源与监听”），这是安全上下文，Chrome 在其中总有 Web Locks。万一没有 Web Locks，无法判断 tabId 是否被另一个页面使用，也无法判断标签页是否已关闭：每次加载都换新的 tabId，不沿用 `sessionStorage` 中的值，也不收养任何键。草稿不会丢失，之前的键留到有 Web Locks 的页面收养，但刷新后输入框中看不到刷新前的草稿。
-  - 未挂载时（响应晚于切换会话、会话正在加载、页面已回到配对页），每批存成一条独立的待放回记录 `localStorage["pi-pane.restored.<编码后的会话 id>.<时间>-<随机串>"]`，逐条标记是否归属不明。键中的会话 id 把字母、数字、`_`、`-` 以外的每个 UTF-16 码元写成 `%` 加 4 位十六进制，编码可逆、不含分隔符“.”、对任意字符串都不出错，按前缀查找时一个会话不会取走另一个会话的记录（例如 `a` 与 `a.b`）。时间取严格大于该会话已有记录的值，本页面先后存入的多批即使在同一毫秒内也能分出先后。该会话的输入框挂载时取走全部记录，后存入的批次在前；其他标签页挂载着该会话输入框时经 `storage` 事件取走。取走时用 Web Lock 在标签页之间串行，输入框写入草稿存储后只删除本次读到的键，不会删掉期间写入的新批次，同一批也不会放回两次。
+  - 未挂载时（响应晚于切换会话或会话正在加载），每批存成一条独立的待放回记录 `localStorage["pi-pane.restored.<编码后的会话 id>.<时间>-<随机串>"]`，逐条标记是否归属不明。键中的会话 id 把字母、数字、`_`、`-` 以外的每个 UTF-16 码元写成 `%` 加 4 位十六进制，编码可逆、不含分隔符“.”、对任意字符串都不出错，按前缀查找时一个会话不会取走另一个会话的记录（例如 `a` 与 `a.b`）。时间取严格大于该会话已有记录的值，本页面先后存入的多批即使在同一毫秒内也能分出先后。该会话的输入框挂载时取走全部记录，后存入的批次在前；其他标签页挂载着该会话输入框时经 `storage` 事件取走。取走时用 Web Lock 在标签页之间串行，输入框写入草稿存储后只删除本次读到的键，不会删掉期间写入的新批次，同一批也不会放回两次。
   - 插件会话的输入框（`components/PluginSession.tsx`）使用同一套记录和挂载流程（`components/ComposerDrafts.tsx`），会话 id 换成 `pluginDraftScope(来源, 节点 id)`（`"plugin"`、来源和节点 id 以 NUL 分隔）。主会话的会话 id 是 pi 生成的 UUID，插件 id 也不含 NUL，两类记录不会相同。在途提交的结算见“浏览器中的插件界面”一节 `PluginSession.tsx` 一行。
   - 放回归属不明的草稿时，给该会话记一条提示 `localStorage["pi-pane.notice.<会话 id>"]`（条数为放回时的条数，多次放回累加），输入框上方显示“取回的草稿中有 n 条无法确认是否已经发送，请检查后再决定是否重发”。提示刷新后仍在，只在该会话显示，不随输入框中的编辑增减；用户点“知道了”、用户把输入框清空、或该会话有一条消息送达（只移除提交前已有的提示）时移除。用户删除输入框内容即为放弃。
   - `localStorage` 写入失败（如超出配额）时，草稿、在途提交、待放回记录和提示暂存在页面内存中，读取时优先于 `localStorage`，之后写入成功时清除。该会话的输入框上方显示错误提示，说明草稿只保存到页面关闭前；页面关闭或刷新前由浏览器请用户确认。
-  - 会话 id 取自会话文件头，服务端重启并重新配对后，从会话列表打开原会话仍能取回。迟到的结果不弹框，也不在其他会话中显示提示。
+  - 会话 id 取自会话文件头，服务端重启后，从会话列表打开原会话仍能取回。迟到的结果不弹框，也不在其他会话中显示提示。
 - **超时与抢占**：`abort` 会等会话空闲后才响应。服务端默认等待 10 秒，超时后自动按 hostkit 流程终止进程树。抢占活动控制操作时，即使 `abort` 返回，也停止进程，以结束可能仍挂起的扩展命令及全部 RPC 等待项；停止报告与进程身份复查完成后才释放写锁。已进入桥接事件的目标取锁若在停止后才返回，不登记新的 running writer，等待该停止确认后释放迟到锁；清理无法确认时保留锁并记录诊断。
 - **运行记录清理**：每个 handle 的运行记录写入串行执行。停止后才进入持久化队列的写入直接跳过；已进入的写入（包括临时文件 rename）结束后，停止才删除临时文件和运行记录。不等待尚未进入持久化的初始化收尾，迟到初始化也不能重新创建运行记录。
 - **stopping 期间**：拒绝新的发送（提示“正在停止”），直到收到 `agent_settled` 或进程退出。进入和离开 `stopping` 都会使 `controlRevision` 加 1。
@@ -293,7 +293,7 @@ pane-bridge 返回 `"undecided"`，或它的决定被更早加载的扩展抢先
 
 **保留与清理**：未领取的记录保留 30 天。服务端启动时和之后每 60 秒清理过期记录、超过 1 小时的临时文件、领取时间超过 1 小时的领取中文件和空的会话目录；改名保留原文件的修改时间，因此领取中文件按名称中的领取时间计算。删除过期记录后按记录中的会话 id 推送 `drafts_changed`。附件清理（7 天未使用的上传图片）跳过仍被记录、写入中的临时文件或领取中文件引用的图片，因此 30 天内领取的草稿可以原样发送。引用扫描与保存、领取的改名并发时，文件可能在列出目录后、读取前改名为列表中没有的文件：领取把记录改为领取中文件，领取读不出内容时把领取中文件改回记录，保存把临时文件改为记录。扫描发现任何文件在读取前消失，或临时文件尚未写完、无法解析时，重扫该目录，重扫时能看到改名后的文件；领取完成后领取中文件消失引起的重扫是多余的，但图片的使用时间已在删除领取中文件之前刷新。同一目录连续 5 次都有变化（包括中断写入留下、无法解析的临时文件，它在 1 小时后被清理），或读不出引用时，放弃本次附件清理。领取时服务端刷新图片的使用时间，之后按普通期限计算，不依赖浏览器另行 touch。
 
-**浏览器接口**：`GET /api/sessions/:id/drafts` 返回该会话未领取的全部记录 `PaneSavedDraftsList`，不要求会话已在本实例打开，服务端重启后也能按会话 id 读取。读取和领取与其他会话接口一样要求凭证并校验 Host/Origin。浏览器订阅了某会话时，该会话的记录保存、被领取或过期删除后，服务端经 WebSocket 推送 `{type:"drafts_changed", ref}`，浏览器重新读取列表。订阅生效后服务端立即补推一次，浏览器用 HTTP 读取列表与订阅生效之间发生的增删不会漏掉。
+**浏览器接口**：`GET /api/sessions/:id/drafts` 返回该会话未领取的全部记录 `PaneSavedDraftsList`，不要求会话已在本实例打开，服务端重启后也能按会话 id 读取。读取和领取与其他会话接口一样做请求来源校验。浏览器订阅了某会话时，该会话的记录保存、被领取或过期删除后，服务端经 WebSocket 推送 `{type:"drafts_changed", ref}`，浏览器重新读取列表。订阅生效后服务端立即补推一次，浏览器用 HTTP 读取列表与订阅生效之间发生的增删不会漏掉。
 
 **浏览器的取回**：
 
@@ -312,7 +312,7 @@ pane-bridge 返回 `"undecided"`，或它的决定被更早加载的扩展抢先
 | 停止或关闭的结果迟到（已导航到其他会话） | 领取后进入原会话的待放回记录，回到该会话时放回 |
 | 结果返回前刷新或关闭发起页 | 记录留在服务端，再次打开该会话时显示在待取回条中，由用户放回 |
 | 断网超过 120 秒的网络重试期限 | 控制结果未知，记录留在服务端；连接恢复后待取回条重新读取并显示 |
-| 服务端正常关停（Ctrl+C、SIGTERM）后重启 | 写者停止流程清队列并保存 `shutdown` 记录；重新配对、打开该会话时显示在待取回条中 |
+| 服务端正常关停（Ctrl+C、SIGTERM）后重启 | 写者停止流程清队列并保存 `shutdown` 记录；重新打开该会话时显示在待取回条中 |
 | 写者异常退出（bridge 故障等） | 写者停止流程保存 `exit` 记录，显示在待取回条中 |
 | 关停或停止时 `clear_queue` 结果未知 | 按队列镜像把全部草稿作为归属不明保存，只保存一条，待取回条标“可能已发送” |
 | 保存草稿的文件 I/O 挂起 | 最多等待 2 秒后继续停止；结果不带 `draftsRecord`，发起页直接放回结果中的草稿；关停时挂起期间的草稿不保证保存 |
@@ -335,13 +335,11 @@ pane-bridge 返回 `"undecided"`，或它的决定被更早加载的扩展抢先
 
 ### 关闭期间的网络入口
 
-`PaneServer.close()` 在返回 Promise 之前同步设置 HTTP/WebSocket 关闭门禁，门禁持续到实例退出。停止与排空期间 HTTP 暂时保持监听：除规范源下的 `GET /api/instance` 外，所有新 HTTP 请求均返回 503 `serverStopping`，不消费配对码、不签发 ticket、不登记幂等操作。保留实例探测便于识别仍在退出的实例；其他只读接口及静态文件也拒绝，避免继续读取会话或触发 blob 缓存重建。Host/Origin 校验仍适用于普通 HTTP 请求。进入网络收尾后停止监听，请求可能直接遭到连接拒绝或断开。
+`PaneServer.close()` 在返回 Promise 之前同步设置 HTTP/WebSocket 关闭门禁，门禁持续到实例退出。停止与排空期间 HTTP 暂时保持监听：除规范源下的 `GET /api/instance` 外，所有新 HTTP 请求均返回 503 `serverStopping`，不登记幂等操作。保留实例探测便于识别仍在退出的实例；其他只读接口及静态文件也拒绝，避免继续读取会话或触发 blob 缓存重建。请求来源校验仍适用于普通 HTTP 请求。进入网络收尾后停止监听，请求可能直接遭到连接拒绝或断开。
 
 | HTTP/WebSocket 入口 | 停止与排空期间的行为 |
 | --- | --- |
 | `GET /api/instance` | 返回 200 和当前实例标识；只读且不取得资源。 |
-| `POST /api/auth/pair`、`POST /api/auth/code`、`POST /api/auth/logout` | 返回 503 `serverStopping`，不修改凭证。 |
-| `POST /api/ws-ticket` | 返回 503 `serverStopping`，不签发 ticket。 |
 | `GET /api/sessions`、`POST /api/sessions/open` | 返回 503 `serverStopping`，不枚举或打开会话。 |
 | `GET /api/trust`、`POST /api/trust/:id` | 返回 503 `serverStopping`，不读取或提交信任决定。 |
 | `GET /api/sessions/:id/snapshot`、`GET /api/sessions/:id/history` | 返回 503 `serverStopping`。 |
@@ -353,10 +351,10 @@ pane-bridge 返回 `"undecided"`，或它的决定被更早加载的扩展抢先
 | `POST /bridge/launch`、`POST /bridge/event` | 返回 503 `serverStopping`，不兑换 bridge ticket 或受理新桥接事件；已登记事件按关闭屏障收尾。 |
 | 静态文件、未知路径及其他方法 | 返回 503 `serverStopping`。 |
 | 关闭期间的新 WebSocket upgrade（包括错误来源或路径） | 返回 HTTP 503；发送完成后销毁 socket，发送错误或超过 1000 毫秒仍未完成时也销毁，不建立新连接。 |
-| 关闭前因非法 Host/Origin 或非 `/ws` 路径被拒绝的 upgrade | 返回 HTTP 403，使用同一发送后销毁及 1000 毫秒兜底；原始 socket 在任何拒绝前登记，未完成收尾的连接受关闭入口和网络收尾的两次终结覆盖。 |
+| 关闭前因请求来源校验不通过或非 `/ws` 路径被拒绝的 upgrade | 返回 HTTP 403，使用同一发送后销毁及 1000 毫秒兜底；原始 socket 在任何拒绝前登记，未完成收尾的连接受关闭入口和网络收尾的两次终结覆盖。 |
 | `/ws` 握手参数无效等由 `ws` 拒绝的 upgrade | 交给 `ws` 发送相应拒绝响应并销毁；在原始 socket 关闭前仍受登记和两次终结覆盖。 |
 | 已进入 upgrade 的 socket、握手完成后迟到的 connection 回调 | 关闭入口销毁全部登记的原始 socket，并终结 `wss.clients` 中的连接；迟到回调直接终结连接，不登记客户端。 |
-| WebSocket 首帧 ticket 鉴权、subscribe、unsubscribe、ping 及其他消息 | 关闭入口终结全部现存连接；迟到消息直接终结连接，不兑换 ticket 或修改订阅。 |
+| WebSocket 的 subscribe、unsubscribe、ping 及其他消息 | 关闭入口终结全部现存连接；迟到消息直接终结连接，不修改订阅。 |
 
 upgrade 入口在检查关闭状态、来源或路径之前，先补挂会销毁 socket 的 `error` 监听并登记原始 socket。登记在 socket 关闭或成功交给 WebSocket 连接处理器时移除；成功交接时由 WebSocket 接管错误处理。拒绝响应的销毁兜底定时器不保持进程存活，并在 socket 关闭时清除。半开客户端收到 FIN 后即使继续保持写侧打开，也不能阻止服务端的网络收尾。
 
@@ -435,7 +433,7 @@ interface DriverHandle {
 
 控制受理结果为 `{status:"accepted",snapshot,result?}`，不含 pi `response`；`result` 按命令提供 `handled`、`cancelled` 或 `exportId`。`stop`/`close` 返回 `{status:"done",clearedText,clearedDrafts,uncertainDrafts?,draftsRecord?}`，`uncertainDrafts` 的含义见“停止与控制队列”，`draftsRecord` 见“服务端暂存的清出草稿”，停止报告仅用于服务端诊断。
 
-- **命令**：HTTP `POST /api/...`，带 `Authorization` 头（见“鉴权”）。每个命令带 `requestId`（同时作为幂等键），会话命令还按“停止与控制队列”的表带 `expectedEpoch` 和 `expectedRevision`。如发送消息、steer、停止、切换模型、回应对话框、调用插件动作、提交表单、上传图片。
+- **命令**：HTTP `POST /api/...`，不带凭证（见“鉴权”）。每个命令带 `requestId`（同时作为幂等键），会话命令还按“停止与控制队列”的表带 `expectedEpoch` 和 `expectedRevision`。如发送消息、steer、停止、切换模型、回应对话框、调用插件动作、提交表单、上传图片。
 - **幂等**：同一 `requestId` 的命令只执行一次。HTTP 等待默认 30 秒（`rpcTimeoutMs`），等待到期返回 `{ status: "pending" }`，不取消底层控制操作、不完成幂等记录。控制 RPC 保留本地响应等待项，直到实际响应、传输关闭或停止失败后的本地等待终结；服务正常运行时，信任询问、长时间压缩等操作的迟到结果仍写回同一记录。重复提交时服务端返回这次操作的**当前**状态：仍在执行就返回“处理中”，已结束就返回最终结果；最终结果至少保留 24 小时。传输中断且没有确认响应时返回 `rpcResultUnknown`，要求读取会话状态核对；只有 pi 明确拒绝的响应属于 `rpcRejected`。同一 `requestId` 配不同的命令内容时拒绝（HTTP 409 `idempotencyConflict`）。服务端重启后幂等记录丢失，此时 epoch 已经改变，旧命令会被 epoch 检查拒绝；停止和关闭清出的草稿另存在数据目录，见“服务端暂存的清出草稿”。
 - **事件**：一条 WebSocket `/ws`。浏览器订阅关心的会话和插件来源，服务端推送事件。
 
@@ -454,15 +452,13 @@ type ServerMessage =
   | { type: "formsAligned" }                      // 连接建立后重发的表单到此为止
   | { type: "plugins"; source: string; active: boolean } // 插件启用或变为不可用，浏览器重读插件列表、目录和树
   | { type: "formRemoved"; source: string; formId: string; reason: FormRemovedReason }
-  | { type: "presence"; request: { id: string; title: string; summary: string; payload: unknown; source: string; expiresAt?: string } }
-  | { type: "presenceClosed"; id: string; reason: "confirmed" | "cancelled" | "timeout" }
   | { type: "notification"; notification: PaneNotification }
-  | { type: "banners"; banners: BannerState[] }   // 当前全部横幅，整体替换
+  | { type: "banners"; banners: BannerState[]; paneProtocol: number; connectionId: string } // 连接建立后的第一条：当前全部横幅，整体替换
   | { type: "banner"; banner: BannerState }       // 新增或替换一条（含来源插件状态变化）
   | { type: "bannerCleared"; source: string; id: string };
 ```
 
-`BannerState` 是 `PaneBanner` 加上 `source` 和 `sourceUnavailable: boolean`（见 [plugin-api.md](plugin-api.md#横幅)）。`SessionRef`、`StreamCursor`、`TreeChange`、`FormSpec`、`PaneNotification` 等类型由 pane 协议 v1 定义（[plugin-api.md](plugin-api.md)）。主会话的 `SessionRef` 是 `{ source: "pane", id: <piSessionId> }`。
+`BannerState` 是 `PaneBanner` 加上 `source` 和 `sourceUnavailable: boolean`（见 [plugin-api.md](plugin-api.md#横幅)）。`SessionRef`、`StreamCursor`、`TreeChange`、`FormSpec`、`PaneNotification` 等类型由 pane 协议定义（[plugin-api.md](plugin-api.md)）。主会话的 `SessionRef` 是 `{ source: "pane", id: <piSessionId> }`。
 
 扩展 UI 使用 `PaneUiRequest` 的 `kind`，不向浏览器下发 pi `method`。`notify` 的 `level` 默认 `info`，`widget` 的 `placement` 默认 `aboveEditor`。对话框的 `timeout` 在收到时换算为 `expiresAt`；重新订阅时补推原始期限。`POST /api/sessions/:id/ui` 接受 `{requestId,expectedEpoch,id,answer?}`，`answer` 为 `{value}` 或 `{confirmed}`，省略表示取消；回答类型必须匹配 `kind`，`select` 的 `value` 必须属于 `options`，否则返回 400 `invalidUiAnswer`。回答或取消后向全部会话订阅者推送 `ui_resolved`；到期推 `expired` 并删除待答记录，pi 自行处理默认值，服务端不再回复 pi。写者退出、切换会话或 `reload` 清除对话框时推 `closed`。
 
@@ -536,56 +532,44 @@ RPC 的 `prompt` 只执行扩展命令、技能（`/skill:name`）和提示模�
 
 **浏览器支持范围**：pi-pane **只支持 Chrome**。其他浏览器（包括 Edge 等 Chromium 内核的）不测、不承诺。
 
+pi-pane 不鉴权：浏览器打开 `http://127.0.0.1:<port>` 直接进入主界面，HTTP 请求和 WebSocket 都不带凭证；服务端只校验请求来源，防止其他网页借用户的浏览器调用接口。以前有配对码与设备签名，2026-12-04 删除，原因是同类工具都不防本机 Agent 冒充、维护成本高，旧实现见 tag `archive/anti-impersonation`。
+
 ### 规范源与监听
 
 - 只监听 `127.0.0.1`（端口默认 4319，配置项 `port`）。端口必须是 1–65535 的整数且不在 [Fetch 规范的禁止端口列表](https://fetch.spec.whatwg.org/#port-blocking)中；`0` 表示自动分配，取得实例锁后最多尝试监听 20 次，遇到禁止端口时先关闭监听再重新分配，失败时沿用启动清理流程。
-- 只服务规范源 `http://127.0.0.1:<port>`：每个 HTTP 请求和 WebSocket 握手的 `Host` 头必须正好是 `127.0.0.1:<port>`，否则拒绝（防 DNS 重绑定）。`localhost` 也拒绝，终端里打印的地址始终用 `127.0.0.1`。
-- 带 `Origin` 头的请求，`Origin` 必须是规范源；不开放 CORS。
-- 规范源 `http://127.0.0.1:<port>` 是浏览器的安全上下文。浏览器界面依赖只在安全上下文中提供的接口：WebCrypto（设备密钥）、`crypto.randomUUID`（`requestId` 和标签页标识）和 Web Locks（标签页标识、草稿收养和在途提交）。经其他地址（如局域网 IP 的 http）访问既被 `Host` 校验拒绝，也不是安全上下文。
-- 浏览器的设备密钥存在 IndexedDB，按源隔离：端口或源改变后浏览器看到的是一台新设备（见 [plugin-api.md](plugin-api.md#设备密钥)）。改端口前应知道插件后台服务会要求重新批准设备。
+- 只服务规范源 `http://127.0.0.1:<port>`，终端里打印的地址始终用 `127.0.0.1`。
+- 规范源 `http://127.0.0.1:<port>` 是浏览器的安全上下文。浏览器界面依赖只在安全上下文中提供的接口：`crypto.randomUUID`（`requestId` 和标签页标识）和 Web Locks（标签页标识、草稿收养和在途提交）。经其他地址（如局域网 IP 的 http）访问既被 `Host` 校验拒绝，也不是安全上下文。
 
-### 配对码与会话凭证
+### 请求来源校验
 
-- pi-pane 不在磁盘上保存任何访问凭证，也不使用 Cookie：Cookie 不按端口隔离，同机其他 `127.0.0.1` 服务会收到。
-- 启动时在终端显示一次性配对码和带码的地址 `http://127.0.0.1:4319/#code=<配对码>`。配对码至少 64 位随机数，用一次即失效，10 分钟未使用也失效；同一配对码连续输错 5 次后作废。
-- 浏览器读取地址中的配对码（`#` 之后的部分不会发给服务器，也不会进入服务器日志），调用 `POST /api/auth/pair` 换得会话凭证，随后用 `history.replaceState` 从地址栏移除配对码。也可以在登录页手动输入配对码。
-- 会话凭证只放在内存和 `sessionStorage`，所有 HTTP 请求用 `Authorization: Bearer <凭证>` 发送。
-- 会话凭证只在服务端内存里登记：服务端重启后全部失效；24 小时无活动失效；设置页的“退出登录”立即吊销。
-- 需要新配对码时：在运行 pi-pane 的终端里按 Enter 显示一个新的；或在已登录浏览器的设置页点“添加浏览器”生成。pi-pane 不提供用命令行生成配对码的方式，因为子代理也能运行命令行。
-- **运维代价**：pi-pane 在后台运行、没有终端时，只能由已登录的浏览器生成配对码。所有浏览器标签页都关闭或退出登录后，只能在终端里重启 pi-pane 取得新的配对码；重启会停止所有托管中的会话。
+每个 HTTP 请求和 WebSocket 握手都经过同一项检查（`packages/server/src/origin.ts` 的 `checkRequestSource`），不通过时返回 403：
 
-### 标签页之间共享凭证
+- `Host` 头必须正好是 `127.0.0.1:<port>`，`localhost` 也拒绝，防 DNS 重绑定。
+- 带 `Origin` 头时，`Origin` 必须是规范源；不开放 CORS。
+- 带 `Sec-Fetch-Site` 头时，只接受 `same-origin` 和 `none`（用户在地址栏输入、打开书签等直接发起的请求）。`cross-site` 和 `same-site` 一律拒绝：同机其他端口的页面与 pi-pane 属于同一站点，浏览器标为 `same-site`。不带 `Origin` 的跨源请求（如其他网页里的 `<img>`、`<link>` 和顶层导航发出的 GET）靠这一条拦住。
+- 两个头都没有的请求来自非浏览器客户端（如 curl、pane-bridge），只校验 `Host`。
 
-`sessionStorage` 按标签页隔离，同一浏览器新开的标签页通过同源的 `BroadcastChannel` 从已登录的标签页取得凭证，不需要新的配对码：
+GET 接口没有副作用，只读取会话、树、面板、附件和导出文件。`GET /api/blobs/*` 在缓存缺失时从会话文件重建图片缓存，不改变会话内容。插件的 GET 接口（树分页、面板、插件会话的快照与历史）调用插件的读取方法。
 
-- 服务端每次启动生成新的 `instanceId`。`GET /api/instance` 不需要鉴权，只返回 `instanceId`；配对响应也带 `instanceId`，标签页把凭证和它一起保存。
-- 新标签页先取当前 `instanceId`，再在频道里请求属于这个 `instanceId` 的凭证；已登录的标签页只在自己保存的 `instanceId` 相同时回应。服务端重启后，旧标签页不会把已失效的凭证发给新标签页。
-- 任一请求收到 401 且响应说明 `instanceId` 已变时，标签页清除自己保存的凭证，显示配对页。
-- “退出登录”：服务端吊销该凭证，发起的标签页在频道里广播 `logout`，同一浏览器里使用该凭证的标签页都清除凭证。没有收到广播的标签页（如已休眠）下次请求时会收到 401，结果相同。已建立的 WebSocket 连接在吊销时由服务端关闭。
+pi-pane 不使用 Cookie，也不在磁盘上保存访问凭证。
 
 ### WebSocket
 
-- 握手时校验 `Host` 和 `Origin`，但不在 URL 或握手头里带凭证。
-- 浏览器先用 `Authorization` 头调用 `POST /api/ws-ticket` 取一张一次性 ticket（30 秒有效），连接后发送的第一帧必须是 `{ "type": "auth", "ticket": "…" }`。5 秒内没有收到有效的首帧时服务端关闭连接。
-- 首帧之前服务端不推送任何数据，也不处理其他帧。
-- 鉴权通过后，服务端先发一条 `banners`（当前全部插件横幅，并带 `paneProtocol`、`connectionId`），随后对齐插件持久表单，逐条发送 `form`，最后发一条 `formsAligned`；对齐期间仍可处理其他订阅。每次重连都一样，所以横幅与待处理表单不依赖事件缓冲。浏览器在对齐期间保留原有的待处理列表，收到 `formsAligned` 时移除这一批里没有的表单（断线期间已在别处处理、撤回或过期，错过了移除帧），并关闭仍打开着的对应弹窗。
+- 握手时做请求来源校验，URL 和握手头里不带凭证。
+- 连接建立后，服务端先发一条 `banners`（当前全部插件横幅，并带 `paneProtocol`、`connectionId`），随后对齐插件持久表单，逐条发送 `form`，最后发一条 `formsAligned`；对齐期间仍可处理其他订阅。每次重连都一样，所以横幅与待处理表单不依赖事件缓冲。浏览器在对齐期间保留原有的待处理列表，收到 `formsAligned` 时移除这一批里没有的表单（断线期间已在别处处理、撤回或过期，错过了移除帧），并关闭仍打开着的对应弹窗。浏览器收到 `banners` 后才发送订阅。
 - 会话订阅帧为 `{ type: "subscribe", ref, after: StreamCursor }`，取消帧为 `{ type: "unsubscribe", ref }`；`ref.source` 可以是 `pane` 或已启用的插件。每个连接以完整的 `(source, id)` 隔离订阅和慢客户端重同步，插件同名会话不会覆盖主会话。
 - 插件树订阅帧为 `{ type: "treeSubscribe", source, after: TreeCursor }`，取消帧为 `{ type: "treeUnsubscribe", source }`。插件负责快照切点和重放边界，服务端转发 `tree` 变更；浏览器按 [树同步规则](plugin-api.md#同步) 合并分页、修订号和 tombstone。
+- 心跳帧为 `{ type: "ping" }`，服务端回 `{ type: "pong" }`。二进制帧、无法解析的帧和不认识的帧使服务端以关闭码 4400 关闭连接，浏览器随后重连。
 - 插件的同步订阅异常通过现有 `notification` 错误消息报告，只影响该插件的订阅，不关闭承载主会话的共享连接。
-- 设备注册帧为 `{ type: "device", device: PresenceDevice }`，浏览器在每次连接建立和重置设备密钥后发送。同一浏览器的标签页共用 IndexedDB 中的密钥：一个标签页重置后经 BroadcastChannel 通知其他标签页重新登记；回应确认前，签名用的密钥与本连接登记的设备不同（含连接刚建立、`device` 帧还没发出）时，先在同一连接上重新登记再发送回应。服务端收到签名设备与本连接登记的设备不符的回应时不结束确认，向该连接发“确认未生效”的通知并重发同一确认，让用户再确认一次。浏览器不能签名（不支持 WebCrypto 或 IndexedDB）时收到确认帧即以 `unsupported` 回应，不等用户操作；确认回应帧为 `{ type: "presenceResponse", id, response: { proof?: UserPresenceProof, error?: "rejected" | "unsupported" } }`。设备字段只用于显示和路由，不能替代插件后台的验签。
 - 插件启用（含重新启用）或变为不可用时服务端广播 `plugins`。浏览器据此重读插件列表、各插件目录和树，并丢掉该插件的面板修订号（插件重启后修订号可能从小值重新开始）；没有横幅的插件停用时界面也随之刷新。每次连接建立时浏览器同样丢掉全部面板修订号。
-- M3 的 v1 兼容扩展包括 `formRemoved.source`、`panel.source`、`formsAligned`、`plugins` 和 `presenceClosed`。浏览器按 `(source, formId)` 识别持久表单，按 `(source, panelId)` 识别面板的修订号和角标；收到 `presenceClosed` 后关闭同一 `id` 的确认框。确认帧的 `expiresAt` 只用于显示倒计时，到期由服务端裁定。`confirmed` 表示已有标签页确认，`cancelled` 表示拒绝、取消或来源停用，`timeout` 表示到期。
+- M3 的 v1 兼容扩展包括 `formRemoved.source`、`panel.source`、`formsAligned` 和 `plugins`。浏览器按 `(source, formId)` 识别持久表单，按 `(source, panelId)` 识别面板的修订号和角标。
 
 ### 其他规则
 
 - 所有响应带 `Cache-Control: no-store`、`X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer`。
 - 浏览器不持有插件后台服务（如 pi-agora daemon）的任何凭证，插件在服务端代为访问。
 - pi-pane 不检查请求对端的进程（PID）。
-- pane-bridge 的回连通道是另一套接口，只能对它所在的会话做 Agent 级的事（见“pane-bridge”），不能调用浏览器使用的 `/api`。
-
-## 用户在场确认与设备密钥
-
-浏览器第一次登录时用 WebCrypto 生成不可导出的 ECDSA P-256 设备密钥，存在 IndexedDB；密钥管理和签名能力由 M2 提供，`userPresence` 确认流程由 M3 提供：插件调用 `ctx.userPresence.confirm()` 时，浏览器弹出确认框，用户点击确认后签名，插件的后台服务验签。pi-pane 只负责生成、保存密钥和签名，不判断设备是否可信；设备的首次信任（TOFU）和批准由插件后台服务负责。接口、签名格式和流程见 [plugin-api.md](plugin-api.md#用户在场确认)。
+- pane-bridge 的回连通道是另一套接口（见“pane-bridge”），回连凭证只能用于 `/bridge/*`。
 
 ## 渲染与资源安全
 
@@ -596,20 +580,12 @@ RPC 的 `prompt` 只执行扩展命令、技能（`/skill:name`）和提示模�
 - **会话中的图片**：只显示 PNG、JPEG、GIF、WebP，经服务端按哈希提供（见 [image-placeholders.md](image-placeholders.md#历史消息中的图片)）；SVG 等其他类型只显示类型和大小。
 - **工具参数、工具结果、差异、扩展对话框文字**：按纯文本显示。
 - **CSP**：`default-src 'self'; script-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'; img-src 'self' blob: data:; connect-src 'self' ws://127.0.0.1:<port>`。不允许内联脚本和 `eval`。
-- **附件接口**：`/api/assets/*` 和 `/api/blobs/*` 需要鉴权，只按格式校验过的哈希 id 读取 pi-pane 自己的存储目录，不接受文件路径参数，不能读任意本地文件。`<img>` 标签无法带 `Authorization` 头，所以前端用 `fetch` 取回后转成 `blob:` URL 显示。
+- **附件接口**：`/api/assets/*` 和 `/api/blobs/*` 只按格式校验过的哈希 id 读取 pi-pane 自己的存储目录，不接受文件路径参数，不能读任意本地文件。前端用 `fetch` 取回后转成 `blob:` URL 显示。
 - **导出**：`/export` 的输出路径由 pi-pane 指定在自己的临时目录里，下载接口只提供该目录下由本次导出生成的文件。
 
 ## 剩余风险
 
-Agent（主代理和子代理）与用户是同一个操作系统用户，在同一个桌面会话里运行。pi-pane 的设计只拦低成本的冒充（读文件 + curl）和误操作；存心冒充需要多步操作、通常在屏幕上可见并留下痕迹，但无法阻止。具体如下：
-
-- **拦得住的**：pi-pane 的 HTTP 接口没有落盘的凭证，Agent 读文件拿不到；配对码只显示在终端屏幕上，没有生成配对码的命令行。
-- **系统自动化**：Agent 可以借系统自动化工具（macOS 的 `osascript`/System Events、Windows 的 SendKeys/UI Automation、Linux X11 下的 `xdotool`）向 pi-pane 所在的终端输入（包括按 Enter 生成新配对码并读取屏幕），也可以操作浏览器替用户点确认，包括利用 Chrome 的“允许 Apple 事件中的 JavaScript”或远程调试端口。
-- **浏览器数据**：IndexedDB 数据在磁盘上，不可导出的设备私钥仍可能从中挖出。
-- **首次配对**：插件后台服务的首台设备采用 TOFU，如果 Agent 抢先完成，会被冒充。设备的重置由插件后台服务自己处理（pi-agora 见其文档），pi-pane 不提供绕过已配对设备的重置通道。
-- **主代理**：主会话的 pi 进程（无论在终端里还是在 pi-pane 里）同样以当前用户运行，pi-pane 无法区分主代理和用户在磁盘上的操作。
-- **程序文件**：Agent 可以修改 pi-pane、插件或浏览器的程序文件。
-- 真正的隔离需要让 Agent 以另一个系统用户、在沙箱或虚拟机里运行，不在本项目计划内。
+本机任何进程都能调用 pi-pane 的接口。pi-pane 只拦其他网页借浏览器发起的请求（见“请求来源校验”），不区分用户和本机程序：与用户同一系统用户运行的 Agent（主代理和子代理）、pi 扩展和其他程序都能读取会话、发送消息、回答扩展对话框和插件表单、调用插件动作，效果与用户在浏览器里操作相同。插件后台服务需要区分用户和 Agent 时自行处理。真正的隔离需要让 Agent 以另一个系统用户、在沙箱或虚拟机里运行，不在本项目计划内。
 
 其他剩余风险：
 
@@ -627,11 +603,11 @@ Agent（主代理和子代理）与用户是同一个操作系统用户，在同
 - 插件只能提供声明式 UI（树节点、面板内容、动作、表单、通知），不能向浏览器注入脚本。
 - 对插件的调用使用合作式异步超时（默认 10 秒），超时或异常不影响主会话，对应位置显示错误；插件里的同步死循环会卡住整个服务端。是否用 worker 隔离插件待定。
 
-实现集中在 `packages/server/src/plugins/`：`runtime.ts` 负责加载、版本协商和生命周期 fencing，`host.ts` 提供上下文与订阅路由，`operations.ts` 维护事务幂等和持久表单对齐，`presence.ts` 路由用户在场确认，`banners.ts` 保存横幅与审计。停用或激活失败先使上下文失效，再取消订阅、确认请求和 hold；迟到的异步回调不能重新写入宿主状态。树与会话的订阅回调共享有效标记，退订时先关闭标记再执行插件清理，旧回调及其错误重同步分支均不能向新订阅发送事件。
+实现集中在 `packages/server/src/plugins/`：`runtime.ts` 负责加载、版本协商和生命周期 fencing，`host.ts` 提供上下文与订阅路由，`operations.ts` 维护事务幂等和持久表单对齐，`banners.ts` 保存横幅与审计。停用或激活失败先使上下文失效，再取消订阅和 hold；迟到的异步回调不能重新写入宿主状态。树与会话的订阅回调共享有效标记，退订时先关闭标记再执行插件清理，旧回调及其错误重同步分支均不能向新订阅发送事件。
 
 ### 插件 HTTP 接口
 
-以下接口均受浏览器鉴权和服务关闭门禁保护。`source`、会话、动作、面板和表单 id 作为独立路径段时需要 URL 编码。插件调用不会通过 pane-bridge 的 `/bridge/*` 接口受理。
+以下接口均受请求来源校验和服务关闭门禁保护。`source`、会话、动作、面板和表单 id 作为独立路径段时需要 URL 编码。插件调用不会通过 pane-bridge 的 `/bridge/*` 接口受理。
 
 | 方法与路径 | 请求与结果 |
 | --- | --- |
@@ -650,13 +626,12 @@ Agent（主代理和子代理）与用户是同一个操作系统用户，在同
 | `POST /api/plugins/:source/actions/:id/invoke` | `{ connectionId, idempotencyKey, target?, input?, formId?, formRevision? }`；返回 `ActionResult`。 |
 | `GET /api/forms`、`GET /api/plugins/:source/forms` | 返回全部或某个插件的 `{ forms }`，以 `(source, id)` 隔离，组内按 `(createdAt, id)` 排序。 |
 | `POST /api/plugins/:source/forms/:id` | `{ connectionId, idempotencyKey, revision, outcome }`；返回 `FormSubmitResult`。来源由路径确定，不能在请求体中覆盖。 |
-| `POST /api/presence/:id` | `{ connectionId, response }`；与 WebSocket 的 `presenceResponse` 语义相同。 |
 | `GET /api/banners/removable` | 返回来源已经移出配置的 persistent `{ banners }`。停用或加载失败的插件不在此列。 |
 | `POST /api/banners/remove` | `{ connectionId, source, id, confirmed: true }`；设置页完成二次确认后移除，内容、时间与标签页写入 `plugin-audit.jsonl`。 |
 
-涉及浏览器来源的请求必须提供首个 `banners` 帧里的 `connectionId`。服务端核对它属于当前 HTTP 凭证且仍在线，再填写 `RequestOrigin`；请求体中的 `origin`、`deviceId` 和时间不能覆盖这些字段。用户在场确认只接受收到该挑战的连接回应，签名内容和设备信任仍由插件后台验证。
+涉及浏览器来源的请求必须提供首个 `banners` 帧里的 `connectionId`。服务端核对它属于仍在线的 WebSocket 连接，再填写 `RequestOrigin`；请求体中的 `origin` 和时间不能覆盖这些字段。
 
-动作、表单和发送使用插件来源内共享的幂等键命名空间。重复且仍在执行时返回 `pending`；等待到期不取消底层调用，迟到的最终结果写回同一记录。用户在场确认等调用以超时拒绝时，宿主保留操作身份并返回 `pending`，同键仍可查询，不把超时推断成最终失败。插件已经返回 `pending` 时，同键查询可再次调用插件查询后台状态。最终结果至少保留 24 小时；同键不同内容返回 `idempotencyConflict`。重启后的最终幂等保证由插件及其后台提供，宿主不把内存记录当作持久事务日志。
+动作、表单和发送使用插件来源内共享的幂等键命名空间。重复且仍在执行时返回 `pending`；等待到期不取消底层调用，迟到的最终结果写回同一记录。插件调用以 `timeout` 或 `pluginTimeout` 错误拒绝时，宿主保留操作身份并返回 `pending`，同键仍可查询，不把超时推断成最终失败。插件已经返回 `pending` 时，同键查询可再次调用插件查询后台状态。最终结果至少保留 24 小时；同键不同内容返回 `idempotencyConflict`。重启后的最终幂等保证由插件及其后台提供，宿主不把内存记录当作持久事务日志。
 
 持久表单在宿主启动、插件树 `reset` 和浏览器连接或重连时对齐；同一插件的并发查询合并，单插件失败隔离。插件在后台重连后应发树 `reset`；浏览器全部断开时，宿主按约定取消订阅，并在下次浏览器连接时对齐列表。
 
@@ -672,13 +647,13 @@ Agent（主代理和子代理）与用户是同一个操作系统用户，在同
 | --- | --- |
 | `lib/tree-state.ts`、`lib/tree.ts` | 每个来源一棵树：快照、订阅、分页按修订号和 tombstone 合并；冷节点只在父节点完整加载后显示；收到 reset 到新快照之间、或快照重建后，发出较早的分页结果作废；取快照失败时按 1 秒起、最长 10 秒的退避间隔重试。父节点可以属于其他来源（主会话、项目分组或另一个插件），同一父节点下各来源的子节点统一按 `sortKey` 排序。挂在未加载节点下的插件节点触发该来源的快照重取（父节点 id 加入快照请求的 `openNodeIds`；订阅推来的 upsert 和 remove 都重新扫描，删除节点腾出的名额立即用于补取），仍找不到父节点或形成循环时归入“未归属”。`openNodeIds` 由 `TreePins` 维护，合计不超过服务端的 1000 个：浏览器打开过的节点按最近使用保留 200 个；补取的父节点没有节点再引用时移除，请求过一次仍给不出的不再请求，直到该来源 reset 或用户点刷新，达到上限后不再补取新的父节点。“历史（N）”中同一来源的部分按父节点的 `childCount`（随推送更新）扣除已加载的子节点，其他来源的部分按各来源快照的 `foreignChildCounts` 只扣除该来源经快照或分页取到的子节点；`hasChildren` 为 true 而没有 `childCount` 时显示不带数字的“历史”。是否还有历史以分页游标为准：某来源已开始分页且还有下一页时差值不大于 0 也显示不带数字的“历史”，已分页到最后一页的来源不再计入。“未归属”下的冷节点按同一规则计算（`orphanHistory`），包括插件为 `pane:group:unassigned` 本身报告的数目，展开时对该分组分页 |
 | `lib/plugins.ts` | `GET /api/plugins` 与各插件的静态目录（动作、面板、自定义消息渲染器），每次连接建立和横幅的来源可用性变化时重读 |
-| `lib/plugin-ui.ts` | 持久表单（含重连后的对齐）、横幅、通知、在场确认队列与设备登记（任一标签页重置密钥后，打开着的确认框改显示新设备；签名用的设备与确认框显示的不同时不发送，由用户核对后重新确认）、按 `(source, panelId)` 记录的面板修订号（另按节点记录，相邻两次更新指向不同节点时都刷新；每次连接建立后显示中的面板重新拉取，补上断线期间错过的更新）；动作、表单和插件会话发送的提交、幂等键。动作调用和插件会话发送每次是一个操作对象（`lib/operation.ts`），首次请求和之后每次“查询结果”的返回都交给它结算，查询入口在操作结束前始终指向它，同一操作同时只进行一次查询。查询请求本身失败（断网、WebSocket 重连期间连接尚未重新登记导致的 403 `invalidOrigin` 等）只说明这次查询没有成功，不结算原操作，入口保留；持久表单的查询同样处理。发消息、动作和持久表单的提交及其查询都带 75 秒的浏览器超时（`PLUGIN_REQUEST_TIMEOUT_MS`，大于服务端等待插件的 60 秒上限），响应挂起时按结果未知结算，查询超时只说明这次查询没有成功。动作结果带 `openNodeId` 时按发起时的选择代次打开（`lib/navigate.ts` 的 `openFromResult`）：选择代次是导航代次加上用户经 `openNodeById` 发起的选择次数，结果返回前用户已切换会话或节点、或点击了还在等待出现的节点，都不跳转，只提示，也不取消用户正在等待的节点。持久表单从发出提交起记为进行中，关闭弹窗再打开只显示进度和“查询结果”，不能用新的幂等键再交一次；查询到已处理时关闭弹窗。动作的 `confirm` 使用应用内确认框，不用会阻塞页面的 `window.confirm()` |
+| `lib/plugin-ui.ts` | 持久表单（含重连后的对齐）、横幅、通知、按 `(source, panelId)` 记录的面板修订号（另按节点记录，相邻两次更新指向不同节点时都刷新；每次连接建立后显示中的面板重新拉取，补上断线期间错过的更新）；动作、表单和插件会话发送的提交、幂等键。动作调用和插件会话发送每次是一个操作对象（`lib/operation.ts`），首次请求和之后每次“查询结果”的返回都交给它结算，查询入口在操作结束前始终指向它，同一操作同时只进行一次查询。查询请求本身失败（断网、WebSocket 重连期间连接尚未重新登记导致的 403 `invalidOrigin` 等）只说明这次查询没有成功，不结算原操作，入口保留；持久表单的查询同样处理。发消息、动作和持久表单的提交及其查询都带 75 秒的浏览器超时（`PLUGIN_REQUEST_TIMEOUT_MS`，大于服务端等待插件的 60 秒上限），响应挂起时按结果未知结算，查询超时只说明这次查询没有成功。动作结果带 `openNodeId` 时按发起时的选择代次打开（`lib/navigate.ts` 的 `openFromResult`）：选择代次是导航代次加上用户经 `openNodeById` 发起的选择次数，结果返回前用户已切换会话或节点、或点击了还在等待出现的节点，都不跳转，只提示，也不取消用户正在等待的节点。持久表单从发出提交起记为进行中，关闭弹窗再打开只显示进度和“查询结果”，不能用新的幂等键再交一次；查询到已处理时关闭弹窗。动作的 `confirm` 使用应用内确认框，不用会阻塞页面的 `window.confirm()` |
 | `lib/plugin-state.ts` | 不依赖 DOM 的界面规则：通知保留（自动消失的最多 5 条，error 和 sticky 不被挤掉；info 5 秒、warning 8 秒）、横幅排序与折叠、标题栏动作上限、侧栏宽度范围、输入框文字放回 |
 | `lib/plugin-session.ts` | 打开的插件节点：按 `open` 取快照、按 `subscribe` 订阅，`resync` 后重取；取快照失败时按 1 秒起、最长 10 秒的退避间隔重试。每次打开对应一个控制对象，旧节点的请求返回后不作用于之后打开的节点。已打开的视图跟随节点能力变化：撤销 `open` 时取消订阅并只显示节点信息和面板，补上 `open` 时取快照；撤销 `subscribe` 只影响以后是否新建订阅，已建立的订阅保持到离开该节点，不补取快照（插件常在会话结束时撤销 `subscribe`，最终状态和最后几条输出晚于树更新到达，仍经这条订阅送来），之后的 `resync` 照常续订；补回 `subscribe` 时还没有订阅才从当前游标订阅，不重取快照；重取快照时，新快照的第一条在已加载的条目中就保留它之前已展开的更早历史（条目树只追加、`parentId` 不变，这些条目都是它的祖先），换了分支时不保留；`send` 能力变化时重取快照，插件只通过树节点改能力、不推 `pane_status` 时只读状态也随之更新；取快照期间（含首次打开）能力再次变化时，在途的快照可能早于这次变化，完成后再取一次。取快照在途时订阅送来的事件先存下：快照到达后按新游标应用，快照已包含的按重复忽略；取快照失败时直接应用到当前内容。同时撤销 `send` 和 `subscribe` 时重取的快照在途，最后几条输出和结束状态因此不丢。发送返回 `conflict` 时先结算（原文立即放回），同时重取快照；发送按钮等这份快照应用后才恢复可用，重发带上最新的 `controlRevision`，重取失败时提示并允许重发。停止只依赖 `abort`，没有 `open` 的节点也能停止 |
 | `components/Sidebar.tsx` | 待处理区、合并后的会话树、“＋”菜单、节点右键菜单、侧栏面板、拖动调整宽度（240–480px，保存在 localStorage；视口不超过 760px 时侧栏是固定 280px 的浮层，不显示拖动手柄）。点击会话打开会话视图；点击分组展开或折叠，有适用的节点面板时同时打开；点击资源打开适用的面板。没有名称和首条用户文本的主会话显示“（空会话）” |
 | `components/PluginSession.tsx` | 插件会话视图：面包屑、标题栏动作（最多 3 个，其余在“⋯”菜单）、输入框或只读条、停止（节点声明 `abort` 且会话没有结束时提供，含排队中的任务）。输入框的草稿、在途提交、待放回记录和提示与主会话共用（`components/ComposerDrafts.tsx`，见“取回草稿的交付”），会话 id 换成 `pluginDraftScope(来源, 节点 id)`。提交前把文字登记为在途提交，再清空输入框。`composer` 动作和普通发送（`sessions.send`）按同一个操作对象结算，规则与主会话一致：只有确定送达（`accepted`、动作 `ok`）时丢弃在途记录；确定没有执行（被拒、失败、控制状态冲突、放弃了后续表单）时原样放回；处理中、服务端等待插件超时、断网、浏览器超时时放回并标记为无法确认是否已经发送，另留“查询结果”：查到已送达时提示用户删去放回的文字，查到没有执行时只提示结果。首次结果回来前刷新或关闭页面时，在途记录由下次挂载该节点输入框的标签页按无法确认放回。代价是插件最终受理时输入框里多出一份原文，由用户删除。停止清出的文字放回该节点的输入框；从只读条停止时存成该节点的待放回记录，节点开放输入、输入框挂载时出现 |
 | `components/Panels.tsx` | 面板内容的内置渲染；节点面板（插件节点和主会话共用）；“详情”开关按浏览器记住，视口小于 1100px 时面板是从右侧滑出的抽屉 |
-| `components/PluginDialogs.tsx` | 表单弹窗、在场确认弹窗、页面顶部横幅（默认紧凑，超过 3 条时只显示前 2 条插件横幅和“另有 N 条横幅”，`source` 为 `pane` 的横幅始终显示，规则在 `lib/plugin-state.ts` 的 `visibleBanners`）、右上角通知与待查询的操作 |
+| `components/PluginDialogs.tsx` | 表单弹窗、页面顶部横幅（默认紧凑，超过 3 条时只显示前 2 条插件横幅和“另有 N 条横幅”，`source` 为 `pane` 的横幅始终显示，规则在 `lib/plugin-state.ts` 的 `visibleBanners`）、右上角通知与待查询的操作 |
 
 M3 不渲染 `timeline` 和 `steps` 两类面板，和不认识的类型一样显示“此面板需要更新的 pi-pane”。
 
@@ -695,7 +670,7 @@ pane-bridge 是 pi-pane 用 `-e` 加载进每个主会话的 pi 扩展，负责�
 ### 回连通道
 
 - 服务端拉起子进程时生成一次性 ticket，经环境变量传入；pane-bridge 第一次加载时读取并兑换成连接凭证，然后从 `process.env` 删除。之后通过 loopback HTTP 与服务端的 `/bridge/*` 接口通信。兑换响应里带着启动配置（如项目信任的决定）。
-- 连接凭证绑定到这个托管进程（hostkit 的进程身份）。`/bridge/*` 只能对该进程当前的会话提交表单请求、回报事件、请求信任确认和写锁，这些都是 Agent 级操作，不能访问浏览器使用的 `/api`。进程退出后凭证作废。
+- 连接凭证绑定到这个托管进程（hostkit 的进程身份）。`/bridge/*` 只能对该进程当前的会话提交表单请求、回报事件、请求信任确认和写锁，这些都是 Agent 级操作；回连凭证不用于 `/api`。进程退出后凭证作废。
 - **风险**：在 pane-bridge 删除之前，环境变量对同一进程里先加载的其他扩展可见，它们可以读到并抢先兑换（兑换只能成功一次，pane-bridge 兑换失败时按下一节“会话替换后的重绑定”第 5 步终止该进程）；pane-bridge 删除之前启动的子进程也会继承它。
 - **备选（待确认）**：全部经 RPC 的 stdio 通信，不另开 HTTP 通道，就没有环境变量里的 ticket。需要 P0 确认 pi 是否有可以承载双向数据的扩展通道（例如借用扩展 UI 的请求与回应）。
 
@@ -728,7 +703,7 @@ pane-bridge 是 pi-pane 用 `-e` 加载进每个主会话的 pi 扩展，负责�
   state.json         # 界面状态：打开的会话、侧栏展开状态、已知项目目录
   banners.json       # persistent 横幅（见 plugin-api.md 的“横幅”），写临时文件后原子替换
   runtime-sources.json # 插件配置定位符与来源 id 的持久映射，用于判断遗留横幅能否手动移除
-  plugin-audit.jsonl # 已登录浏览器移除遗留横幅的审计记录
+  plugin-audit.jsonl # 浏览器移除遗留横幅的审计记录
 ```
 
 pi-pane 自己不在磁盘上保存访问凭证和对话内容，对话只在 pi 的会话文件里。例外是清出而尚未领取的排队草稿（`drafts/`），领取后删除，最长保留 30 天。
@@ -743,12 +718,13 @@ MVP 包含：
 4. 模型与 thinking 选择（RPC `get_available_models`、`set_model`、`set_thinking_level`）。
 5. 上下文用量和费用显示（RPC `get_session_stats`）。
 6. pi 原生扩展 UI：select、confirm、input、editor、notify、setStatus、setWidget（文本）、setTitle、set_editor_text；项目信任询问。
-7. 鉴权：配对码、会话凭证、设备密钥与用户在场确认。
+7. 请求来源校验：只接受规范源和非浏览器客户端的请求。
 8. 插件接口：会话树、面板、动作、表单、通知；子会话的实时流和存档查看。
 
 ## 明确不做
 
 - 终端、Git 面板、文件编辑器、canvas、设备中心、审批规则引擎、定时任务。
+- 区分用户和本机 Agent 的鉴权（见“剩余风险”）。
 - 子代理、会议等业务逻辑（由插件提供）。
 - 第三方插件的前端代码、插件市场。
 - 公网访问、多用户。

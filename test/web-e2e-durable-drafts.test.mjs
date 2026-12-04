@@ -16,7 +16,7 @@ const webUi = fileURLToPath(new URL("./fixtures/web-ui.ts", import.meta.url));
 const serverOptions = () => ({ extraExtensions: [providerPath, webUi] });
 const text = value => [{ type: "text", text: value }];
 const hasUser = (view, value) => view.entries.some(entry => entry.message?.role === "user" && entry.message.content.some(block => block.text === value));
-const restartErrors = [/status of 401 \(Unauthorized\)/, /net::ERR_INTERNET_DISCONNECTED/, /net::ERR_CONNECTION_REFUSED/, /WebSocket connection to .* failed/];
+const restartErrors = [/net::ERR_INTERNET_DISCONNECTED/, /net::ERR_CONNECTION_REFUSED/, /WebSocket connection to .* failed/];
 
 async function dispatch(page, value, button) {
   const editor = byId(page, "composer");
@@ -115,10 +115,10 @@ async function restart(s) {
   await s.server.close(); s.server = null;
   s.server = await startWebServer(s.fixture, { ...serverOptions(), port: Number(new URL(origin).port) });
   await s.context.setOffline(false);
-  const paired = observePage(await s.context.newPage()); s.pages.push(paired); paired.setDefaultTimeout(15_000);
-  await paired.goto(`${origin}/#code=${s.server.auth.issuePairCode()}`);
-  await byId(paired, "sidebar").waitFor();
-  return paired;
+  const fresh = observePage(await s.context.newPage()); s.pages.push(fresh); fresh.setDefaultTimeout(15_000);
+  await fresh.goto(origin + "/");
+  await byId(fresh, "sidebar").waitFor();
+  return fresh;
 }
 /** 扣住某会话的停止或关闭响应：服务端照常执行，结果不交给页面。 */
 async function holdFirst(page, id, kind) {
@@ -142,7 +142,7 @@ test("#10 Chrome 服务端关停时排队的草稿（含图片）保存，重启
   await s.page.waitForFunction(key => localStorage.getItem(key) !== null, await draftKey(s.page, a.ref.id));
   const before = (await records(s.fixture.env.FAKE_REQUEST_LOG)).filter(row => row.kind === "request").length;
 
-  const paired = await restart(s);
+  const fresh = await restart(s);
   const [record] = await saved(s, a.ref.id);
   assert.equal(record.reason, "shutdown");
   assert.deepEqual(record.drafts, drafts.map(nodes => ({ nodes, uncertain: false })), "关停时清出的原草稿（含图片节点）保存在服务端");
@@ -150,23 +150,23 @@ test("#10 Chrome 服务端关停时排队的草稿（含图片）保存，重启
 
   // 先后打开：服务端只给先登记的打开请求带 recentModification 警告（只读），同时打开时哪一页只读不确定。
   const other = await tab(s);
-  await choose(paired, a);
+  await choose(fresh, a);
   await choose(other, a);
-  for (const page of [paired, other]) {
+  for (const page of [fresh, other]) {
     await until(async () => await rows(page).count() === 1);
     const row = rows(page).first();
     assert.equal(await row.getAttribute("data-record-id"), record.id);
     assert.match(await row.textContent(), /服务端关闭前排队.*图片之前 \[Image #1\] 图片之后 \/ 排队的纯文字（1 张图片）/);
     assert.deepEqual(await draftNodes(page), [], "异步路径不自动放回；原页仍开着，不收养它的草稿");
   }
-  await rows(paired).first().getByTestId("saved-draft-restore").click();
+  await rows(fresh).first().getByTestId("saved-draft-restore").click();
   const want = prependDrafts(drafts, []);
-  await until(async () => same(await draftNodes(paired), want));
-  assert.match(await toasts(paired), /排队中的消息已放回输入框/);
+  await until(async () => same(await draftNodes(fresh), want));
+  assert.match(await toasts(fresh), /排队中的消息已放回输入框/);
   await until(async () => (await saved(s, a.ref.id)).length === 0);
-  await until(async () => same(await stored(paired, a.ref.id), want));
+  await until(async () => same(await stored(fresh, a.ref.id), want));
   // 另一页：收到变更通知后条消失，输入框不变。
-  await until(async () => await rows(other).count() === 0 && await rows(paired).count() === 0);
+  await until(async () => await rows(other).count() === 0 && await rows(fresh).count() === 0);
   assert.deepEqual(await draftNodes(other), []);
   assert.doesNotMatch(await toasts(other), /已放回输入框/, "提示只出现在放回的一页");
 
@@ -182,17 +182,17 @@ test("#10 Chrome 服务端关停时排队的草稿（含图片）保存，重启
   assert.match(await toasts(other), /已关闭的标签页中这个会话的草稿已放入输入框/);
   await until(async () => same(await stored(other, a.ref.id), adopted));
   assert.equal(await other.evaluate(key => localStorage.getItem(key), originalKey), null, "收养后删除原页的键");
-  await foreground(paired);
-  await paired.waitForTimeout(300);
-  assert.deepEqual(await draftNodes(paired), want, "已被收养的草稿不再出现在其他页");
+  await foreground(fresh);
+  await fresh.waitForTimeout(300);
+  assert.deepEqual(await draftNodes(fresh), want, "已被收养的草稿不再出现在其他页");
 
   // 刷新、切换会话：各页的草稿保留，没有待取回条，也不会再放回一次。
-  for (const page of [paired, other]) { await page.reload(); await choose(page, a); }
-  await until(async () => same(await draftNodes(paired), want));
+  for (const page of [fresh, other]) { await page.reload(); await choose(page, a); }
+  await until(async () => same(await draftNodes(fresh), want));
   await until(async () => same(await draftNodes(other), adopted));
-  await choose(paired, b); await choose(paired, a);
-  assert.deepEqual(await draftNodes(paired), want);
-  assert.equal(await rows(paired).count(), 0);
+  await choose(fresh, b); await choose(fresh, a);
+  assert.deepEqual(await draftNodes(fresh), want);
+  assert.equal(await rows(fresh).count(), 0);
 });
 
 test("#11 Chrome 停止已执行、结果返回前刷新发起页面：记录显示在待取回条中；另一独立浏览器配置也显示，两边同时放回只有一边拿到", { timeout: 150_000 }, async t => {

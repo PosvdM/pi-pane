@@ -67,43 +67,26 @@ test("Chrome 两个标签页并发发送时以真实 409 要求确认且只排�
   } finally { release(); await other.unroute("**/api/sessions/*/control"); }
 });
 
-test("Chrome 服务端同端口重启后旧页收到 401，新页不能继承失效凭证", { timeout: 90_000 }, async t => {
+test("Chrome 服务端同端口重启后旧页自动重连，新页直接进入主界面", { timeout: 90_000 }, async t => {
   const s = await setup(t, { turns: [] }, {
-    allowedErrors: [
-      /Failed to load resource: the server responded with a status of 401 \(Unauthorized\)/,
-      /Failed to load resource: net::ERR_INTERNET_DISCONNECTED/,
-    ],
+    allowedErrors: [/Failed to load resource: net::ERR_INTERNET_DISCONNECTED/],
   }); if (!s) return;
   const { page, context, fixture } = s;
   await page.waitForFunction(() => !document.querySelector('[data-testid="net-banner"]'));
-  const oldAuth = await page.evaluate(() => JSON.parse(sessionStorage.getItem("pi-pane.auth")));
   const origin = s.server.origin;
-  let release;
-  const gate = new Promise(resolve => { release = resolve; });
-  // 保留旧页的内存凭证，先检查新页是否会经 BroadcastChannel 错误继承它。
-  await page.route("**/api/ws-ticket", async route => { await gate; await route.continue(); });
-  try {
-    await context.setOffline(true);
-    await byId(page, "net-banner").waitFor();
-    await s.server.close(); s.server = null;
-    s.server = await startWebServer(fixture, { port: Number(new URL(origin).port) });
-    assert.equal(s.server.origin, origin);
-    const freshInstance = await (await fetch(origin + "/api/instance")).json();
-    assert.notEqual(freshInstance.instanceId, oldAuth.instanceId);
-    await context.setOffline(false);
-    const other = observePage(await context.newPage()); s.pages.push(other); other.setDefaultTimeout(15_000);
-    await other.goto(origin);
-    await byId(other, "pair-page").waitFor();
-    assert.equal(await other.evaluate(() => sessionStorage.getItem("pi-pane.auth")), null);
-    assert.equal(await page.evaluate(() => JSON.parse(sessionStorage.getItem("pi-pane.auth")).credential), oldAuth.credential, "检查新标签页时旧页应仍持有旧凭证");
-    await screenshot(other, "e2e-restart-new-tab-pairing");
-    const unauthorized = page.waitForResponse(response => response.url().endsWith("/api/ws-ticket") && response.status() === 401);
-    release();
-    const response = await unauthorized;
-    assert.equal((await response.json()).instanceId, freshInstance.instanceId);
-    await byId(page, "pair-page").waitFor();
-    assert.equal(await page.evaluate(() => sessionStorage.getItem("pi-pane.auth")), null);
-    await byId(other, "pair-page").waitFor();
-    await screenshot(page, "e2e-restart-old-tab-pairing");
-  } finally { release(); await page.unroute("**/api/ws-ticket"); }
+  const before = await (await fetch(origin + "/api/instance")).json();
+  await context.setOffline(true);
+  await byId(page, "net-banner").waitFor();
+  await s.server.close(); s.server = null;
+  s.server = await startWebServer(fixture, { port: Number(new URL(origin).port) });
+  assert.equal(s.server.origin, origin);
+  assert.notEqual((await (await fetch(origin + "/api/instance")).json()).instanceId, before.instanceId);
+  await context.setOffline(false);
+  await page.waitForFunction(() => !document.querySelector('[data-testid="net-banner"]'), undefined, { timeout: 30_000 });
+  await byId(page, "sidebar").waitFor();
+  const other = observePage(await context.newPage()); s.pages.push(other); other.setDefaultTimeout(15_000);
+  await other.goto(origin);
+  await byId(other, "sidebar").waitFor();
+  await other.waitForFunction(() => !document.querySelector('[data-testid="net-banner"]'));
+  await screenshot(other, "e2e-restart-new-tab");
 });

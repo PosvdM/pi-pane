@@ -14,7 +14,7 @@ import { png } from "../experiments/p0/b-bridge/images.mjs";
 import { AssetStore } from "../packages/server/dist/assets.js";
 import { DraftOutbox, SAVED_DRAFTS_RETENTION_MS } from "../packages/server/dist/draft-outbox.js";
 import { piFixture, providerPath, until, isWin } from "./fixtures/helpers.mjs";
-import { startServer, pair, open, control, snapshot, request } from "./fixtures/client.mjs";
+import { startServer, open, control, snapshot, request } from "./fixtures/client.mjs";
 import { connect } from "./fixtures/ws-client.mjs";
 
 const uiExtension = fileURLToPath(new URL("./fixtures/web-ui.ts", import.meta.url));
@@ -109,32 +109,32 @@ test("并发领取同一条记录只有一个拿到内容", async (t) => {
 });
 
 const quickHang = { fallback: { segments: [{ type: "hang" }] } };
-async function ready(server, token, f) {
-  const result = await control(server, token, await open(server, token, f), { type: "prompt", message: "/pane-web-ready" });
+async function ready(server, f) {
+  const result = await control(server, await open(server, f), { type: "prompt", message: "/pane-web-ready" });
   assert.equal(result.code, 200, JSON.stringify(result)); return result.value.snapshot;
 }
-async function upload(server, token, i) {
+async function upload(server, i) {
   const form = new FormData();
   form.append("image", new Blob([png(i, 1, 1)], { type: "image/png" }), `queue-${i}.png`);
   form.append("thumb", new Blob([Buffer.from("UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA", "base64")], { type: "image/webp" }), "thumb.webp");
-  const response = await fetch(server.origin + "/api/assets", { method: "POST", headers: { Authorization: "Bearer " + token, "X-Request-Id": randomUUID() }, body: form });
+  const response = await fetch(server.origin + "/api/assets", { method: "POST", headers: { "X-Request-Id": randomUUID() }, body: form });
   assert.equal(response.status, 200);
   return (await response.json()).assetId;
 }
 /** 开始一轮挂起的回复，排入一条带图片的 follow-up 和一条纯文字 steer。返回发送时的草稿，按 clear_queue 的顺序（steering 在前）。 */
-async function queueDrafts(server, token, f, state) {
-  const running = await control(server, token, state, { type: "prompt", message: "挂起的回合" });
+async function queueDrafts(server, f, state) {
+  const running = await control(server, state, { type: "prompt", message: "挂起的回合" });
   assert.equal(running.code, 200, JSON.stringify(running));
   await until(async () => (await readFile(f.env.FAKE_REQUEST_LOG, "utf8").catch(() => "")).includes('"kind":"hang"'));
-  const assetId = await upload(server, token, 0);
+  const assetId = await upload(server, 0);
   const image = [{ type: "text", text: "图片之前 " }, { type: "image", assetId }, { type: "text", text: " 图片之后" }];
   const plain = text("排队的纯文字");
   for (const [command, draft] of [["follow_up", image], ["steer", plain]]) {
-    const queued = await control(server, token, await snapshot(server, token, state.ref.id), { type: command }, { draft });
+    const queued = await control(server, await snapshot(server, state.ref.id), { type: command }, { draft });
     assert.equal(queued.code, 200, JSON.stringify(queued));
     assert.equal(queued.value.status, "accepted");
   }
-  await until(async () => (await snapshot(server, token, state.ref.id)).inFlight.queue?.followUp?.length === 1);
+  await until(async () => (await snapshot(server, state.ref.id)).inFlight.queue?.followUp?.length === 1);
   return [plain, image];
 }
 const requests = async (f) => (await readFile(f.env.FAKE_REQUEST_LOG, "utf8")).trim().split("\n").map(JSON.parse).filter((row) => row.kind === "request").length;
@@ -145,8 +145,8 @@ test("#10 服务端正常关停时清出排队的草稿（含图片）保存到�
   const f = await piFixture(quickHang); t.after(() => f.cleanup());
   let server = await startServer(f, { extraExtensions: [providerPath, uiExtension] });
   try {
-    let token = await pair(server); const state = await ready(server, token, f);
-    const drafts = await queueDrafts(server, token, f, state);
+    const state = await ready(server, f);
+    const drafts = await queueDrafts(server, f, state);
     const before = await requests(f);
     await server.close();
     const outbox = new DraftOutbox(f.root + "/pane");
@@ -156,17 +156,17 @@ test("#10 服务端正常关停时清出排队的草稿（含图片）保存到�
     assert.equal(await requests(f), before, "关停时排队的消息不得发送");
 
     server = await startServer(f, { extraExtensions: [providerPath, uiExtension] });
-    token = await pair(server);
+    
     // 会话尚未在新实例中打开，按会话 id 仍可读取。
-    const listed = await request(server, token, `/api/sessions/${encodeURIComponent(state.ref.id)}/drafts`);
+    const listed = await request(server, `/api/sessions/${encodeURIComponent(state.ref.id)}/drafts`);
     assert.equal(listed.code, 200, JSON.stringify(listed));
     assert.deepEqual(listed.value.records, [record]);
-    assert.deepEqual((await request(server, token, `/api/sessions/other/drafts`)).value.records, [], "不在其他会话中返回");
-    assert.deepEqual((await request(server, token, claimRoute("other", record.id), { requestId: randomUUID() })).value, { status: "gone" }, "不能从其他会话领取");
+    assert.deepEqual((await request(server, `/api/sessions/other/drafts`)).value.records, [], "不在其他会话中返回");
+    assert.deepEqual((await request(server, claimRoute("other", record.id), { requestId: randomUUID() })).value, { status: "gone" }, "不能从其他会话领取");
 
     // 打开并订阅该会话的连接在记录领取时收到 drafts_changed。
-    const view = await open(server, token, f, { sessionFile: state.sessionFile });
-    const socket = await connect(server, token); t.after(() => socket.close());
+    const view = await open(server, f, { sessionFile: state.sessionFile });
+    const socket = await connect(server); t.after(() => socket.close());
     socket.subscribe(view);
     // 同一连接上的消息按序处理：收到 pong 时订阅已生效。
     socket.ws.send(JSON.stringify({ type: "ping" }));
@@ -176,13 +176,13 @@ test("#10 服务端正常关停时清出排队的草稿（含图片）保存到�
     assert.equal(changed(0), 1, "订阅生效后补推一次 drafts_changed");
     const mark = socket.messages.length;
     const requestId = randomUUID();
-    const claimed = await request(server, token, claimRoute(state.ref.id, record.id), { requestId });
+    const claimed = await request(server, claimRoute(state.ref.id, record.id), { requestId });
     assert.deepEqual(claimed, { code: 200, value: { status: "claimed", record } });
     await until(() => changed(mark) === 1);
-    assert.deepEqual((await request(server, token, `/api/sessions/${encodeURIComponent(state.ref.id)}/drafts`)).value.records, []);
-    assert.deepEqual((await request(server, token, claimRoute(state.ref.id, record.id), { requestId: randomUUID() })).value, { status: "gone" }, "其他请求领不到");
-    assert.deepEqual(await request(server, token, claimRoute(state.ref.id, record.id), { requestId }), claimed, "同一 requestId 重试得到同一份内容");
-    const bad = await request(server, token, claimRoute(state.ref.id, record.id), { requestId: 1 });
+    assert.deepEqual((await request(server, `/api/sessions/${encodeURIComponent(state.ref.id)}/drafts`)).value.records, []);
+    assert.deepEqual((await request(server, claimRoute(state.ref.id, record.id), { requestId: randomUUID() })).value, { status: "gone" }, "其他请求领不到");
+    assert.deepEqual(await request(server, claimRoute(state.ref.id, record.id), { requestId }), claimed, "同一 requestId 重试得到同一份内容");
+    const bad = await request(server, claimRoute(state.ref.id, record.id), { requestId: 1 });
     assert.equal(bad.code, 400); assert.equal(bad.value.error, "invalidRequestId");
   } finally { await server.close(); }
 });
@@ -192,35 +192,35 @@ for (const kind of ["stop", "close"]) {
     const f = await piFixture(quickHang); t.after(() => f.cleanup());
     let server = await startServer(f, { extraExtensions: [providerPath, uiExtension] });
     try {
-      let token = await pair(server); const state = await ready(server, token, f);
-      const drafts = await queueDrafts(server, token, f, state);
-      const view = await snapshot(server, token, state.ref.id);
-      const socket = await connect(server, token); t.after(() => socket.close());
+      const state = await ready(server, f);
+      const drafts = await queueDrafts(server, f, state);
+      const view = await snapshot(server, state.ref.id);
+      const socket = await connect(server); t.after(() => socket.close());
       socket.subscribe(view);
       socket.ws.send(JSON.stringify({ type: "ping" }));
       await until(() => socket.messages.some((message) => message.type === "pong"));
       const mark = socket.messages.length;
       const body = { requestId: randomUUID(), expectedEpoch: view.cursor.epoch, expectedRevision: view.controlRevision, command: { type: kind } };
       const route = `/api/sessions/${encodeURIComponent(state.ref.id)}`;
-      const stopped = await request(server, token, route + "/control", body);
+      const stopped = await request(server, route + "/control", body);
       assert.equal(stopped.code, 200, JSON.stringify(stopped));
       assert.deepEqual(stopped.value, { status: "done", clearedText: [drafts[0][0].text, stopped.value.clearedText[1]], clearedDrafts: drafts, draftsRecord: body.requestId });
       assert.ok(socket.messages.slice(mark).some((message) => message.type === "drafts_changed" && message.ref.id === state.ref.id), "返回结果之前已保存并通知");
-      const saved = (await request(server, token, route + "/drafts")).value.records;
+      const saved = (await request(server, route + "/drafts")).value.records;
       assert.deepEqual(saved.map(({ id, reason, drafts }) => ({ id, reason, drafts })), [{ id: body.requestId, reason: kind, drafts: drafts.map(sure) }],
         "只保存一条记录：关闭时写者停止流程再次清队列为空，不重复保存");
-      assert.deepEqual((await request(server, token, route + "/control", body)).value, stopped.value, "同一 requestId 续取得到原结果");
+      assert.deepEqual((await request(server, route + "/control", body)).value, stopped.value, "同一 requestId 续取得到原结果");
 
       await server.close();
       server = await startServer(f, { extraExtensions: [providerPath, uiExtension] });
-      token = await pair(server);
-      await open(server, token, f, { sessionFile: view.sessionFile });
-      const stale = await request(server, token, route + "/control", body);
+      
+      await open(server, f, { sessionFile: view.sessionFile });
+      const stale = await request(server, route + "/control", body);
       assert.equal(stale.code, 409); assert.equal(stale.value.error, "epochChanged", "重启后幂等记录不在，旧 epoch 被拒绝，不重新执行");
-      const listed = (await request(server, token, route + "/drafts")).value.records;
+      const listed = (await request(server, route + "/drafts")).value.records;
       assert.deepEqual(listed.map(({ id, reason, drafts }) => ({ id, reason, drafts })), [{ id: body.requestId, reason: kind, drafts: drafts.map(sure) }],
         kind === "close" ? "关闭后写者已停止，关停时没有新的记录" : "服务端关停时写者已空闲，没有新的记录");
-      const claimed = await request(server, token, claimRoute(state.ref.id, body.requestId), { requestId: randomUUID() });
+      const claimed = await request(server, claimRoute(state.ref.id, body.requestId), { requestId: randomUUID() });
       assert.equal(claimed.value.status, "claimed"); assert.deepEqual(claimed.value.record.drafts, drafts.map(sure));
     } finally { await server.close(); }
   });
@@ -364,25 +364,24 @@ test("附件扫描：读到尚未写完的临时文件时重扫，写完改名�
   await assert.rejects(outbox.assets(), /持续变化/);
 });
 
-test("服务端草稿接口：未鉴权 401，Host 或 Origin 不符 403，同一 requestId 领取不同记录 409", { timeout: 30_000 }, async (t) => {
+test("服务端草稿接口：Host、Origin 或 Sec-Fetch-Site 不符 403，同一 requestId 领取不同记录 409", { timeout: 30_000 }, async (t) => {
   const f = await piFixture(); t.after(() => f.cleanup());
   const server = await startServer(f);
   try {
-    const token = await pair(server); const route = `/api/sessions/${encodeURIComponent("会话")}/drafts`;
-    assert.equal((await request(server, "bad-token", route)).code, 401);
-    assert.equal((await request(server, "bad-token", claimRoute("会话", "a"), { requestId: randomUUID() })).code, 401);
+    const route = `/api/sessions/${encodeURIComponent("会话")}/drafts`;
     const raw = (headers, target = route, method = "GET") => new Promise((resolve, reject) => {
-      const req = http.request(server.origin + target, { method, headers: { Authorization: "Bearer " + token, "Content-Type": "application/json", ...headers } }, (response) => { response.resume(); response.on("end", () => resolve(response.statusCode)); });
+      const req = http.request(server.origin + target, { method, headers: { "Content-Type": "application/json", ...headers } }, (response) => { response.resume(); response.on("end", () => resolve(response.statusCode)); });
       req.on("error", reject); req.end(method === "POST" ? JSON.stringify({ requestId: randomUUID() }) : undefined);
     });
     assert.equal(await raw({}), 200);
     assert.equal(await raw({ Host: "evil.test:" + new URL(server.origin).port }), 403);
     assert.equal(await raw({ Origin: "http://evil.test" }), 403);
+    assert.equal(await raw({ "Sec-Fetch-Site": "same-site" }), 403);
     assert.equal(await raw({}, claimRoute("会话", "a"), "POST"), 200);
     assert.equal(await raw({ Origin: "http://evil.test" }, claimRoute("会话", "a"), "POST"), 403);
     const requestId = randomUUID();
-    assert.deepEqual(await request(server, token, claimRoute("会话", "a"), { requestId }), { code: 200, value: { status: "gone" } });
-    const conflict = await request(server, token, claimRoute("会话", "b"), { requestId });
+    assert.deepEqual(await request(server, claimRoute("会话", "a"), { requestId }), { code: 200, value: { status: "gone" } });
+    const conflict = await request(server, claimRoute("会话", "b"), { requestId });
     assert.equal(conflict.code, 409); assert.equal(conflict.value.error, "idempotencyConflict");
   } finally { await server.close(); }
 });
@@ -400,8 +399,8 @@ test("服务端关停时 clear_queue 结果未知（超时后 pi 仍清空队列
   const server = await startServer(f, { extraExtensions: [providerPath, uiExtension] });
   let state; let drafts;
   try {
-    const token = await pair(server); state = await ready(server, token, f);
-    drafts = await queueDrafts(server, token, f, state);
+    state = await ready(server, f);
+    drafts = await queueDrafts(server, f, state);
     lateClearQueue(server.sessions.records.get(state.ref.id).handle);
   } finally { await server.close(); }
   const records = await new DraftOutbox(path.join(f.root, "pane")).list(state.ref.id);
@@ -421,20 +420,20 @@ test("停止时 clear_queue 结果未知：结果把全部排队草稿作为归�
   const f = await piFixture(quickHang); t.after(() => f.cleanup());
   const server = await startServer(f, { extraExtensions: [providerPath, uiExtension] });
   try {
-    const token = await pair(server); const state = await ready(server, token, f);
-    const drafts = await queueDrafts(server, token, f, state);
+    const state = await ready(server, f);
+    const drafts = await queueDrafts(server, f, state);
     const handle = server.sessions.records.get(state.ref.id).handle;
     failFirstClearQueue(handle);
     const cleared = []; const rpc = handle.rpc;
     handle.rpc = async (command, options) => { const response = await rpc(command, options); if (command.type === "clear_queue") cleared.push(response.data); return response; };
-    const view = await snapshot(server, token, state.ref.id);
+    const view = await snapshot(server, state.ref.id);
     const body = { requestId: randomUUID(), expectedEpoch: view.cursor.epoch, expectedRevision: view.controlRevision, command: { type: "stop" } };
     const route = `/api/sessions/${encodeURIComponent(state.ref.id)}`;
-    const stopped = await request(server, token, route + "/control", body);
+    const stopped = await request(server, route + "/control", body);
     assert.deepEqual(stopped, { code: 200, value: { status: "done", clearedText: [], clearedDrafts: [], uncertainDrafts: drafts, draftsRecord: body.requestId } });
     await until(async () => !server.sessions.records.get(state.ref.id).handle);
     assert.equal(cleared.length, 1); assert.equal(cleared[0].steering.length + cleared[0].followUp.length, 2, "写者停止流程的 clear_queue 清出了仍在 pi 队列中的两条");
-    const saved = (await request(server, token, route + "/drafts")).value.records;
+    const saved = (await request(server, route + "/drafts")).value.records;
     assert.deepEqual(saved.map(({ id, reason, drafts }) => ({ id, reason, drafts })), [{ id: body.requestId, reason: "stop", drafts: drafts.map(unsure) }],
       "只有停止请求的一条记录，不出现含编码标记的第二份");
   } finally { await server.close(); }
@@ -444,23 +443,23 @@ test("保存清出草稿挂起时，停止约 2 秒后返回、结果不带 draf
   const f = await piFixture(quickHang); t.after(() => f.cleanup());
   const server = await startServer(f, { extraExtensions: [providerPath, uiExtension] });
   try {
-    const token = await pair(server); const state = await ready(server, token, f);
-    const drafts = await queueDrafts(server, token, f, state);
+    const state = await ready(server, f);
+    const drafts = await queueDrafts(server, f, state);
     const outbox = server.sessions.outbox;
     await outbox.save(state.ref.id, { id: "已有", reason: "exit", drafts: [sure(text("已有"))] });
     outbox.save = () => new Promise(() => {});
-    const view = await snapshot(server, token, state.ref.id);
+    const view = await snapshot(server, state.ref.id);
     const route = `/api/sessions/${encodeURIComponent(state.ref.id)}`;
     const started = Date.now();
-    const stopped = await request(server, token, route + "/control", { requestId: randomUUID(), expectedEpoch: view.cursor.epoch, expectedRevision: view.controlRevision, command: { type: "stop" } });
+    const stopped = await request(server, route + "/control", { requestId: randomUUID(), expectedEpoch: view.cursor.epoch, expectedRevision: view.controlRevision, command: { type: "stop" } });
     const elapsed = Date.now() - started;
     assert.ok(elapsed >= 2000 && elapsed < 8000, `停止用时 ${elapsed} 毫秒`);
     assert.equal(stopped.value.status, "done"); assert.equal(stopped.value.draftsRecord, undefined);
     assert.deepEqual(stopped.value.clearedDrafts, drafts);
     // 挂起的保存仍未结束：读取和领取不排在它之后。
     const quick = Date.now();
-    assert.deepEqual((await request(server, token, route + "/drafts")).value.records.map((record) => record.id), ["已有"]);
-    assert.equal((await request(server, token, claimRoute(state.ref.id, "已有"), { requestId: randomUUID() })).value.status, "claimed");
+    assert.deepEqual((await request(server, route + "/drafts")).value.records.map((record) => record.id), ["已有"]);
+    assert.equal((await request(server, claimRoute(state.ref.id, "已有"), { requestId: randomUUID() })).value.status, "claimed");
     assert.ok(Date.now() - quick < 1000);
   } finally { await server.close(); }
 });
@@ -470,8 +469,8 @@ test("保存清出草稿的文件 I/O 挂起时，关停最多等待 2 秒后继
   const server = await startServer(f, { extraExtensions: [providerPath, uiExtension] });
   let identity; let started;
   try {
-    const token = await pair(server); const state = await ready(server, token, f);
-    await queueDrafts(server, token, f, state);
+    const state = await ready(server, f);
+    await queueDrafts(server, f, state);
     identity = server.sessions.records.get(state.ref.id).handle.identity;
     server.sessions.outbox.save = () => new Promise(() => {});
     started = Date.now();
@@ -489,7 +488,7 @@ test("CLI 收到 SIGINT 后关闭服务端并退出进程", { timeout: 60_000, s
   const child = spawn(process.execPath, [cli], { env: { ...process.env, PI_PANE_HOME: home }, stdio: ["ignore", "pipe", "pipe"] });
   t.after(() => { if (child.exitCode === null) child.kill("SIGKILL"); });
   let output = ""; child.stdout.on("data", (chunk) => { output += chunk; }); child.stderr.on("data", (chunk) => { output += chunk; });
-  await until(() => output.includes("配对地址"), 20_000);
+  await until(() => output.includes("访问地址"), 20_000);
   const exited = new Promise((resolve) => child.on("exit", (code, signal) => resolve({ code, signal })));
   const started = Date.now(); child.kill("SIGINT");
   assert.deepEqual(await exited, { code: 0, signal: null }, output);

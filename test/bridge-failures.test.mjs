@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { isSameProcess, probeSessionWriterLock, acquireSessionWriterLock, currentProcessIdentity, isSessionWriterLock } from "pi-hostkit";
 import { piFixture, until, delay, providerPath } from "./fixtures/helpers.mjs";
-import { startServer, pair, open, control, snapshot } from "./fixtures/client.mjs";
+import { startServer, open, control, snapshot } from "./fixtures/client.mjs";
 const faultPath = fileURLToPath(new URL("./fixtures/bridge-fault.ts", import.meta.url));
 async function records(file) { try { return (await readFile(file, "utf8")).trim().split("\n").filter(Boolean).map(JSON.parse); } catch (e) { if (e.code === "ENOENT") return []; throw e; } }
 async function faultFixture(mode) {
@@ -21,7 +21,7 @@ for (const mode of ["bad-ticket", "stolen-ticket", "reject-callback", "no-ready"
     const f = await faultFixture(mode); const server = await startServer(f, { readyTimeoutMs: 3000, ...(["bad-ticket", "stolen-ticket"].includes(mode) ? { extensionPath: fileURLToPath(new URL("./fixtures/bridge-wrapper.ts", import.meta.url)) } : {}) });
     if (mode === "reject-callback") server.broker.event = async () => { throw Object.assign(new Error("测试拒绝回连"), { status: 403 }); };
     try {
-      const token = await pair(server); const initial = await open(server, token, f); const result = control(server, token, initial, { type: "prompt", message: "不允许发送" });
+      const initial = await open(server, f); const result = control(server, initial, { type: "prompt", message: "不允许发送" });
       const lock = await until(async () => { const p = await probeSessionWriterLock(initial.sessionFile); return p.held && p.record?.writer && p; }); const writer = lock.record.writer;
       if (["no-ready", "timer-switch", "timer-offline"].includes(mode)) {
         await until(async () => (await records(f.env.PANE_TEST_FAULT_LOG)).some(r => r.readyAttempt));
@@ -45,7 +45,7 @@ for (const mode of ["bad-ticket", "stolen-ticket", "reject-callback", "no-ready"
       }
       const response = await result; assert.equal(response.code, 503, JSON.stringify(response));
       assert.equal((await probeSessionWriterLock(initial.sessionFile)).held, false, "启动失败响应必须等到停止和写锁处理完成");
-      const interrupted = await until(async () => { const s = await snapshot(server, token, initial.ref.id); return s.status === "interrupted" && s; });
+      const interrupted = await until(async () => { const s = await snapshot(server, initial.ref.id); return s.status === "interrupted" && s; });
       assert.equal(interrupted.readonly, true); await until(async () => await isSameProcess(writer) === "gone", 2000);
       const audit = await records(f.env.PANE_TEST_FAULT_LOG); assert.equal(audit.some(r => r.rpcInput && !["clear_queue", "abort"].includes(r.rpcInput)), false, JSON.stringify(audit));
       assert.equal((await records(f.env.FAKE_REQUEST_LOG)).filter(r => r.kind === "request").length, 0);
@@ -66,19 +66,19 @@ for (const mode of ["reload-no-ready", "reload-disconnect", "switch-no-ready", "
     // 正常首次启动使用生产默认期限，只有故障替换使用缩短期限。
     const f = await faultFixture(mode); const server = await startServer(f);
     try {
-      const token = await pair(server); const initial = await open(server, token, f); const first = await control(server, token, initial, { type: "prompt", message: "正常输入" }); assert.equal(first.code, 200, JSON.stringify({ first, audit: await records(f.env.PANE_TEST_FAULT_LOG) }));
-      const id = first.value.snapshot.ref.id; await until(async () => (await snapshot(server, token, id)).status === "idle");
+      const initial = await open(server, f); const first = await control(server, initial, { type: "prompt", message: "正常输入" }); assert.equal(first.code, 200, JSON.stringify({ first, audit: await records(f.env.PANE_TEST_FAULT_LOG) }));
+      const id = first.value.snapshot.ref.id; await until(async () => (await snapshot(server, id)).status === "idle");
       const startupAudit = await records(f.env.PANE_TEST_FAULT_LOG);
       const baselineInstance = Math.max(...startupAudit.map(r => r.readyAttempt ?? 0));
       t.diagnostic(JSON.stringify({ mode, baselineInstance, startup: startupAudit.filter(r => r.bridgeEvent || r.readyAttempt) }));
       await writeFile(f.env.PANE_TEST_FAULT_ARMED, "armed");
       server.sessions.driver.options.readyTimeoutMs = 3000;
-      const state = await snapshot(server, token, id); const command = mode.startsWith("reload") ? "/pane-test-reload" : "/pane-test-new";
-      const result = await control(server, token, state, { type: "prompt", message: command }); assert.equal(result.code, 200, JSON.stringify(result));
+      const state = await snapshot(server, id); const command = mode.startsWith("reload") ? "/pane-test-reload" : "/pane-test-new";
+      const result = await control(server, state, { type: "prompt", message: command }); assert.equal(result.code, 200, JSON.stringify(result));
       await until(async () => (await records(f.env.PANE_TEST_FAULT_LOG)).some(r => r.readyAttempt > baselineInstance));
       const record = await probeSessionWriterLock(state.sessionFile); assert.equal(record.held, true); assert.ok(record.record.writer);
-      const during = await control(server, token, await snapshot(server, token, id), { type: "prompt", message: "不能送入未就绪实例" }); assert.equal(during.code, 409);
-      const done = await until(async () => { const s = await snapshot(server, token, id); return s.status === "interrupted" && s; }, 10000);
+      const during = await control(server, await snapshot(server, id), { type: "prompt", message: "不能送入未就绪实例" }); assert.equal(during.code, 409);
+      const done = await until(async () => { const s = await snapshot(server, id); return s.status === "interrupted" && s; }, 10000);
       assert.equal(done.readonly, true); await until(async () => await isSameProcess(record.record.writer) === "gone", 2000);
       assert.equal((await records(f.env.FAKE_REQUEST_LOG)).filter(r => r.kind === "request").length, 1);
       assert.equal((await probeSessionWriterLock(state.sessionFile)).held, false);

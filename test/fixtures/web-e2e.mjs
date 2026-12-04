@@ -93,9 +93,6 @@ export async function secondTab(state) {
   state.pages.push(page); page.setDefaultTimeout(15_000);
   await page.goto(state.server.origin);
   await byId(page, "sidebar").waitFor();
-  assert.deepEqual(await page.evaluate(() => JSON.parse(sessionStorage.getItem("pi-pane.auth"))),
-    await state.page.evaluate(() => JSON.parse(sessionStorage.getItem("pi-pane.auth"))), "新标签页必须经 BroadcastChannel 取得相同凭证");
-  assert.equal(new URL(page.url()).hash, "");
   const file = (await sessionView(state)).sessionFile;
   await sessionItem(page, file).click();
   await byId(page, "composer").waitFor();

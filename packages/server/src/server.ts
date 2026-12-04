@@ -131,7 +131,7 @@ export class PaneServer {
       await server.sessions.recover();
       if (options.plugins?.length) await server.sessions.refreshCatalog();
       await server.plugins.start();
-      // 未测过的提示放进横幅，沿用登录和重连时的 banners 帧；不持久化，每次启动按当时的 pi 重新判断。
+      // 未测过的提示放进横幅，沿用连接和重连时的 banners 帧；不持久化，每次启动按当时的 pi 重新判断。
       // 横幅在插件宿主载入持久横幅之后设置，先写明正在核对，核对结束后替换。
       server.showPiStatus();
       if (rules) server.piRulesDone = rules.then((result) => server.applyPiRules(result));

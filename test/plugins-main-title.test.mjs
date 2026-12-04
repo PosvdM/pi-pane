@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { appendFile, mkdir, readFile, writeFile, utimes } from "node:fs/promises";
 import path from "node:path";
 import { piFixture, until, providerPath } from "./fixtures/helpers.mjs";
-import { startServer, pair, request, open, control, snapshot } from "./fixtures/client.mjs";
+import { startServer, request, open, control, snapshot } from "./fixtures/client.mjs";
 import { Sessions } from "../packages/server/dist/sessions.js";
 import { fallbackSessionTitle, normalizeSessionName, sessionTitle } from "../packages/server/dist/session-title.js";
 import { catalogEntry, toMainSessionInfo } from "../packages/server/dist/session-catalog.js";
@@ -45,7 +45,7 @@ test("在线事件、重绑定与磁盘名称入口统一归一化空白和清�
 test("目录、只读记录与树共用标题规则，保留真实占位字面量并覆盖无文本与文本块", { timeout: 60000 }, async () => {
   const f = await piFixture(); const server = await startServer(f);
   try {
-    const token = await pair(server);
+    
     const cases = [
       { id: "empty", messages: [], expected: "empty", list: { title: "" } },
       { id: "assistant-only", messages: [{ role: "assistant", content: "助手正文" }], expected: "assistant-only", list: { title: "" } },
@@ -69,7 +69,7 @@ test("目录、只读记录与树共用标题规则，保留真实占位字面�
     // 前端列表与树取同一会话的名称、标题、消息数、托管和状态；标题只在没有文本时不同（列表为空字符串，树回退为 id）。
     const compare = async (label, registered) => {
       const tree = await server.mainTree.snapshot({ openNodeIds, recentSince: new Date(0).toISOString() });
-      const list = (await request(server, token, "/api/sessions")).value.sessions;
+      const list = (await request(server, "/api/sessions")).value.sessions;
       for (const item of cases) {
         const node = tree.nodes.find(node => node.id === "pane:session:" + item.id); const row = list.find(row => row.id === item.id);
         assert.equal(node.title, item.expected, item.id + "：" + label + "的树");
@@ -86,7 +86,7 @@ test("目录、只读记录与树共用标题规则，保留真实占位字面�
     await compare("未打开", false);
     assert.equal(server.sessions.records.size, 0);
     for (const item of cases) {
-      assert.equal((await open(server, token, f, { sessionFile: f.sessionPath(item.id) })).readonly, true);
+      assert.equal((await open(server, f, { sessionFile: f.sessionPath(item.id) })).readonly, true);
       assert.equal(api.get(item.id).title, item.expected, item.id + "：只读打开后");
     }
     await compare("只读打开后", true);
@@ -99,51 +99,51 @@ test("真实主会话改名、清空及重启只读打开同步更新插件上�
   await writeFile(extension, "export default function(pi){pi.registerCommand('pane-test-clear-name',{description:'清空测试名称',handler:async()=>{pi.setSessionName('')}})}");
   let server = await startServer(f, { extraExtensions: [providerPath, extension] }); let off;
   try {
-    let token = await pair(server); const file = f.sessionPath("named"); await mkdir(path.dirname(file), { recursive: true });
+    const file = f.sessionPath("named"); await mkdir(path.dirname(file), { recursive: true });
     await writeFile(file, [
       { type: "session", version: 3, id: "named", cwd: f.cwd, timestamp: new Date(0).toISOString() },
       { type: "session_info", id: "name-a", parentId: null, name: "名称 A", timestamp: new Date(0).toISOString() },
     ].map(value => JSON.stringify(value)).join("\n") + "\n");
     await utimes(file, new Date(0), new Date(0));
-    let current = await open(server, token, f, { sessionFile: file });
+    let current = await open(server, f, { sessionFile: file });
     let api = server.sessions.mainSessions("test-plugin"); assert.equal(api.get("named").title, "名称 A");
     const tree = await server.mainTree.snapshot({ openNodeIds: ["pane:session:named"], recentSince: new Date(0).toISOString() });
     const events = []; off = server.mainTree.subscribe({ epoch: tree.epoch, revision: tree.revision }, change => events.push(change));
     assert.equal(tree.nodes.find(node => node.id === "pane:session:named").messageCount, 0);
-    const started = await control(server, token, current, { type: "prompt", message }); assert.equal(started.code, 200);
-    current = await until(async () => { const value = await snapshot(server, token, "named"); return value.status === "idle" && value.inFlight.phase === "idle" && value; });
+    const started = await control(server, current, { type: "prompt", message }); assert.equal(started.code, 200);
+    current = await until(async () => { const value = await snapshot(server, "named"); return value.status === "idle" && value.inFlight.phase === "idle" && value; });
     assert.equal(server.sessions.records.get("named").state.sessionName, "名称 A");
     await server.sessions.sync(server.sessions.records.get("named"));
     const messageCount = server.sessions.catalog().find(entry => entry.id === "named").messageCount; assert.ok(messageCount >= 2);
     await until(() => events.some(change => change.type === "upsert" && change.node.id === "pane:session:named" && change.node.messageCount === messageCount));
-    const renamed = await control(server, token, current, { type: "set_session_name", name: "名称 B" });
+    const renamed = await control(server, current, { type: "set_session_name", name: "名称 B" });
     assert.equal(renamed.code, 200); assert.equal(renamed.value.status, "accepted");
     assert.equal(api.get("named").title, "名称 B"); assert.equal(api.list().find(info => info.ref.id === "named").title, "名称 B");
     await until(() => events.some(change => change.type === "upsert" && change.node.id === "pane:session:named" && change.node.title === "名称 B"));
-    const refreshed = await request(server, token, "/api/tree/snapshot", { openNodeIds: ["pane:session:named"], recentSince: new Date(0).toISOString() });
+    const refreshed = await request(server, "/api/tree/snapshot", { openNodeIds: ["pane:session:named"], recentSince: new Date(0).toISOString() });
     assert.equal(refreshed.value.nodes.find(node => node.id === "pane:session:named").title, "名称 B");
     // 托管中的会话：前端列表与插件目录取同一名称、消息数和托管状态。
-    const hostedRow = (await request(server, token, "/api/sessions")).value.sessions.find(row => row.id === "named");
+    const hostedRow = (await request(server, "/api/sessions")).value.sessions.find(row => row.id === "named");
     assert.equal(hostedRow.name, "名称 B"); assert.equal(hostedRow.hosted, true); assert.equal(api.get("named").hosted, true);
     assert.equal(hostedRow.status, api.get("named").status); assert.equal(hostedRow.messageCount, server.sessions.catalog().find(entry => entry.id === "named").messageCount);
-    current = await snapshot(server, token, "named");
-    const cleared = await control(server, token, current, { type: "prompt", message: "/pane-test-clear-name" }); assert.equal(cleared.code, 200);
+    current = await snapshot(server, "named");
+    const cleared = await control(server, current, { type: "prompt", message: "/pane-test-clear-name" }); assert.equal(cleared.code, 200);
     assert.equal(api.get("named").title, expectedTitle);
     await until(() => events.some(change => change.type === "upsert" && change.node.id === "pane:session:named" && change.node.title === expectedTitle));
-    const clearedRow = (await request(server, token, "/api/sessions")).value.sessions.find(row => row.id === "named");
+    const clearedRow = (await request(server, "/api/sessions")).value.sessions.find(row => row.id === "named");
     assert.equal(clearedRow.name, undefined); assert.equal(clearedRow.title, expectedTitle);
-    current = await snapshot(server, token, "named");
-    assert.equal((await control(server, token, current, { type: "close" })).value.status, "done");
+    current = await snapshot(server, "named");
+    assert.equal((await control(server, current, { type: "close" })).value.status, "done");
     const metadata = (await readFile(file, "utf8")).trim().split("\n").map(line => JSON.parse(line)).filter(entry => entry.type === "session_info");
     assert.equal(metadata.at(-1).name, "", "真实 pi 将显式清空持久化为空字符串");
     off(); off = undefined; await server.close();
-    server = await startServer(f, { extraExtensions: [providerPath, extension] }); token = await pair(server);
+    server = await startServer(f, { extraExtensions: [providerPath, extension] }); 
     api = server.sessions.mainSessions("test-plugin");
     const directory = await server.mainTree.snapshot({ openNodeIds: ["pane:session:named"], recentSince: new Date(0).toISOString() });
     assert.equal(server.sessions.records.has("named"), false);
     assert.equal(api.get("named").title, expectedTitle);
     assert.equal(directory.nodes.find(node => node.id === "pane:session:named").title, expectedTitle);
-    current = await open(server, token, f, { sessionFile: file });
+    current = await open(server, f, { sessionFile: file });
     assert.equal(current.readonly, true); assert.equal(server.sessions.records.get("named").handle, undefined);
     assert.equal(api.get("named").title, expectedTitle);
     const reopened = await server.mainTree.snapshot({ openNodeIds: ["pane:session:named"], recentSince: new Date(0).toISOString() });

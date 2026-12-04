@@ -5,7 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { SessionModel } from "../packages/server/dist/model.js";
 import { piFixture, providerPath, until } from "./fixtures/helpers.mjs";
-import { startServer, pair, open, control, snapshot } from "./fixtures/client.mjs";
+import { startServer, open, control, snapshot } from "./fixtures/client.mjs";
 const commands = fileURLToPath(new URL("./fixtures/session-commands.ts", import.meta.url));
 
 test("手动 compaction_end 的所有结局均空闲，自动压缩继续等待 settled", () => {
@@ -30,25 +30,25 @@ for (const scenario of ["empty", "extension-cancel", "provider-error"]) test(`�
   await writeFile(settingsFile, JSON.stringify(settings));
   const server = await startServer(f, { idleReclaimMs: 0, extraExtensions: [providerPath, commands] });
   try {
-    const token = await pair(server);
-    const start = await control(server, token, await open(server, token, f), { type: "prompt", message: "/pane-test-wait 1" }); assert.equal(start.code, 200);
-    let state = await snapshot(server, token, start.value.snapshot.ref.id);
+    
+    const start = await control(server, await open(server, f), { type: "prompt", message: "/pane-test-wait 1" }); assert.equal(start.code, 200);
+    let state = await snapshot(server, start.value.snapshot.ref.id);
     if (scenario !== "empty") {
       for (const message of ["第一回合", "第二回合"]) {
-        const sent = await control(server, token, state, { type: "prompt", message }); assert.equal(sent.code, 200);
-        state = await until(async () => { const s = await snapshot(server, token, state.ref.id); return s.status === "idle" && s.entries.some(e => e.message?.role === "user" && e.message.content.some?.(b => b.text === message)) && s; });
+        const sent = await control(server, state, { type: "prompt", message }); assert.equal(sent.code, 200);
+        state = await until(async () => { const s = await snapshot(server, state.ref.id); return s.status === "idle" && s.entries.some(e => e.message?.role === "user" && e.message.content.some?.(b => b.text === message)) && s; });
       }
     }
     if (scenario === "provider-error") await f.setScript({ fallback: { segments: [{ type: "error", message: "injected compaction provider failure" }] } });
     const events = []; const off = server.sessions.subscribe(state.ref.id, state.cursor, e => events.push(e.event));
-    const result = await control(server, token, state, { type: "compact", ...(scenario === "extension-cancel" ? { customInstructions: "pane-test-cancel" } : {}) });
+    const result = await control(server, state, { type: "compact", ...(scenario === "extension-cancel" ? { customInstructions: "pane-test-cancel" } : {}) });
     assert.equal(result.code, 409, JSON.stringify(result)); assert.equal(result.value.error, "rpcRejected");
     assert.match(result.value.message, scenario === "empty" ? /Nothing to compact/ : scenario === "extension-cancel" ? /cancelled/ : /injected compaction provider failure/);
     const end = events.find(e => e.type === "compaction_end"); assert.ok(end); assert.equal(end.reason, "manual"); assert.equal(end.willRetry, false); assert.equal(end.aborted, scenario === "extension-cancel");
-    const after = await snapshot(server, token, state.ref.id); assert.equal(after.status, "idle"); assert.equal(after.inFlight.phase, "idle");
+    const after = await snapshot(server, state.ref.id); assert.equal(after.status, "idle"); assert.equal(after.inFlight.phase, "idle");
     const real = await server.sessions.query(state.ref.id, "state");
     assert.equal(real.compacting, false); assert.equal(real.running, false);
     assert.equal(events.some(e => e.type === "agent_start" || e.type === "agent_settled"), false, "手动操作没有生成回合补发 settled");
-    off(); await server.sessions.reclaim(); assert.equal((await snapshot(server, token, state.ref.id)).readonly, true);
+    off(); await server.sessions.reclaim(); assert.equal((await snapshot(server, state.ref.id)).readonly, true);
   } finally { await server.close(); await f.cleanup(); }
 });
