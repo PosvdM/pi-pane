@@ -88,7 +88,7 @@ test("请求来源必须是在线的浏览器连接，断开后同一 connection
   } finally { for (const client of clients) client.close(); await server.close(); await f.cleanup(); }
 });
 
-test("浏览器重连与插件 tree reset 对齐持久表单，并发登录合并 pending 查询", { timeout: 60000 }, async () => {
+test("浏览器重连与插件 tree reset 对齐持久表单，并发连接合并 pending 查询", { timeout: 60000 }, async () => {
   const f = await piFixture(); const server = await startServer(f, { plugins: [plugin], pluginTimeoutMs: 1000 }); const clients = [];
   try {
     const sample = server.plugins.runtime.get("sample");

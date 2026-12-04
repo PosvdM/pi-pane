@@ -18,10 +18,9 @@ P0 验证设计依赖的 pi 行为、浏览器行为和平台行为。支持 pi 
 | 8 | - [x] | 只读解析：v1、v2、v3 格式的会话文件；最后一行被截断的文件 | 解析出的活动分支与 pi `get_entries` + 叶子计算的结果一致；解析前后文件的哈希不变 | **通过**（macOS 重新打开语义一致；v1 id 动态生成不可作持久键、截断行保留为中间行已作为设计约束；Windows/Linux 待测）。依据见 [G 组 RESULTS.md](https://github.com/PosvdM/pi-agora/blob/main/experiments/p0/g-store/RESULTS.md)。 | architecture.md |
 | 9 | - [x] | pane-bridge 通道：`pi.events` 在同一进程内的扩展间收发；先于 pane-bridge 加载的扩展能否读到 ticket 环境变量；删除后 `bash` 子进程是否还能看到；连续多次 new、resume、fork、clone 和 reload 后，新实例经 `globalThis` 复用连接并发出 `bridgeReady`，旧实例的请求被拒绝，就绪前没有输入发往 pi；评估全走 stdio 的备选 | 表单往返成功；每次替换后图片还原、表单、写锁请求都由新实例处理；记录 ticket 和 `globalThis` 上连接对象的实际可见范围（同进程其他扩展能否读到并使用），决定是否改用备选 | **通过**。实例 fencing、凭证读取、输入门禁均通过；宿主和 bridge 必须对重复 `session_start` 做幂等处理（见 [architecture.md](architecture.md#会话替换后的重绑定)）；启动阶段退出码 1 当成启动故障处理。依据见 [B 组 RESULTS.md](../experiments/p0/b-bridge/RESULTS.md)。 | architecture.md、plugin-api.md |
 | 10 | - [ ] | hostkit：进程树终止、单实例锁、会话写锁在三个平台上的行为（与 pi-agora 共用验证，见 [pi-hostkit 设计文档的“验证状态”](https://github.com/PosvdM/pi-hostkit/blob/main/docs/design.md#验证状态)） | 关闭会话后没有遗留进程；pi-pane 与 pi-agora 不能同时托管同一会话文件 | **部分通过**。P0 在 macOS 原型上定下原生形态（N-API 预编译模块），并发现快照的两种漏杀盲窗，因此 Linux 有 cgroup v2 时默认开启，macOS 收窄承诺并以 `StopReport.coverage` 标明覆盖范围。pi-hostkit 0.1 已实现，CI 在 Windows、macOS、Linux（cgroup 与快照两种模式）上自动测试通过：锁的争抢与强杀后释放、跨宿主恢复与 fail closed、启动门闩、`bash` 工具及脱离进程组的后台进程的清理、abort 超时后仍完成停止、身份不符时不发信号。仍未验证：真实 PID 复用与机器重启、身份检查与发信号之间的竞态、macOS 快照盲窗（未消除）、网络文件系统的拒绝、Linux 没有用户 systemd 时自动退回快照模式；bash 启动上报 pgid 仍为 P1 调研项。依据见 [E 组 RESULTS.md](https://github.com/PosvdM/pi-agora/blob/main/experiments/p0/e-hostkit/RESULTS.md)。 | architecture.md |
-| 11 | - [x] | 鉴权：配对码换凭证；`Host` 为 `localhost` 或其他域名时被拒；WebSocket 首帧 ticket；新标签页经 `BroadcastChannel` 取得凭证；响应中没有 `Set-Cookie` | 全部按设计；同机其他 `127.0.0.1` 端口的页面无法调用 pi-pane 接口 | **通过**。macOS/Chrome 原型验证配对、首帧终态与空闲过期；Windows 上 Chrome 的 M2 测试 `test/web-e2e-tabs.test.mjs` 断言新标签页经 BroadcastChannel 取得同一凭证，同端口重启后不继承旧凭证，旧页收到 401 后与新页均回到配对页。Host/Origin、ticket 与无 Cookie 边界由 `test/auth.test.mjs`、`test/http.test.mjs` 验证。依据见 [F 组 RESULTS.md](../experiments/p0/f-browser/RESULTS.md)。 | architecture.md |
-| 12 | - [x] | 设备密钥与签名：Chrome 普通窗口和无痕上下文中生成不可导出的 ECDSA P-256 密钥并存入 IndexedDB；签名在 Node.js 中按 RFC 8785 规范 JSON 和 `dsaEncoding: "ieee-p1363"` 验证通过 | Chrome 能生成、保存设备密钥并签名验签；不支持的环境给出 `unsupported`。其他浏览器不测、不承诺 | **通过**。macOS/Chrome 原型通过；M2 的 `test/web-device-key.test.mjs` 检查 Chrome 生产 IndexedDB 的不可导出私钥、重载保留、设置 ID、公钥哈希和跨标签页 Web Locks 串行化，并由 Node 验签；Node 补充测试直接调用生产 `signPresence` 核对签名域与 JCS 字节。确认流程属于 M3。依据见 [F 组 RESULTS.md](../experiments/p0/f-browser/RESULTS.md)。 | plugin-api.md |
-| 13 | - [x] | 斜杠命令：`get_commands` 的内容；运行中用 `prompt` 发扩展命令 | 补全列表正确；扩展命令立即执行 | **通过**。`test/web-e2e-extension.test.mjs` 覆盖 Chrome 命令补全的方向键、Tab 和终端专用命令拒绝；`test/web-e2e-regressions.test.mjs` 覆盖未启动会话的拒绝、运行中扩展命令通过 prompt 执行，以及 revision 冲突后保留命令参数。依据见 [A 组 RESULTS.md](https://github.com/PosvdM/pi-agora/blob/main/experiments/p0/a-rpc/RESULTS.md)。 | architecture.md |
-| 14 | - [x] | 前端打包体积 | Vite + Preact 骨架加上 Markdown 渲染、代码高亮和 CSP 后在 300 KiB（gzip）以内 | **通过**。P0 骨架的观测为 gzip 后 97.9 KiB；M2 构建对 `packages/web/dist` 的全部 HTML、JavaScript、CSS 执行 300 KiB gzip 总量检查，入口为 `packages/web/scripts/check-bundle.mjs`，计量规则见 [development.md](development.md#环境与构建)。依据见 [F 组 RESULTS.md](../experiments/p0/f-browser/RESULTS.md)。 | architecture.md |
+| 11 | - [x] | 请求来源：`Host` 为 `localhost` 或其他域名时被拒；`Origin` 不是规范源，或 `Sec-Fetch-Site` 为 `same-site`、`cross-site` 的请求被拒；响应中没有 `Set-Cookie` 和 CORS 头 | 同机其他 `127.0.0.1` 端口的页面和其他网站不能借浏览器调用 pi-pane 接口 | **通过**。`test/http.test.mjs` 验证 HTTP 和 WebSocket 握手的 `Host`、`Origin`、`Sec-Fetch-Site` 边界与无 Cookie。 | architecture.md |
+| 12 | - [x] | 斜杠命令：`get_commands` 的内容；运行中用 `prompt` 发扩展命令 | 补全列表正确；扩展命令立即执行 | **通过**。`test/web-e2e-extension.test.mjs` 覆盖 Chrome 命令补全的方向键、Tab 和终端专用命令拒绝；`test/web-e2e-regressions.test.mjs` 覆盖未启动会话的拒绝、运行中扩展命令通过 prompt 执行，以及 revision 冲突后保留命令参数。依据见 [A 组 RESULTS.md](https://github.com/PosvdM/pi-agora/blob/main/experiments/p0/a-rpc/RESULTS.md)。 | architecture.md |
+| 13 | - [x] | 前端打包体积 | Vite + Preact 骨架加上 Markdown 渲染、代码高亮和 CSP 后在 300 KiB（gzip）以内 | **通过**。P0 骨架的观测为 gzip 后 97.9 KiB；M2 构建对 `packages/web/dist` 的全部 HTML、JavaScript、CSS 执行 300 KiB gzip 总量检查，入口为 `packages/web/scripts/check-bundle.mjs`，计量规则见 [development.md](development.md#环境与构建)。依据见 [F 组 RESULTS.md](../experiments/p0/f-browser/RESULTS.md)。 | architecture.md |
 
 P0 约 3–4 人日（hostkit 的验证与 pi-agora 共担，不计在内）。图片顺序还原和快照切点优先：它们决定 pane-bridge 和会话模型的形态。
 
@@ -46,9 +45,9 @@ pi-pane 和 pi-agora 的 MVP 按同样的三个切片推进，两仓的 roadmap 
 | 阶段 | 内容 | 人日 |
 | --- | --- | --- |
 | P0 | 上表验证项（原型在 macOS 上实测，部分通过项移入后续阶段） | 已完成（3–4） |
-| M1 服务端核心（已实现） | 会话托管与 RPC 驱动、会话模型与快照切点（真实浏览器重连验证、`since` 增量条目与图片引用分离、单张图片大小上限实测）、游标与重连、控制队列与停止、写锁与只读解析（只读查看 fork 临时副本与 `parentSession` 修正）、会话切换（`session_start` 幂等）、项目信任（预判与及时弹窗）、鉴权（配对码、凭证、WebSocket ticket、Host 检查，只支持 Chrome）、附件与图片缓存 | 6–8 |
-| M2 前端核心（已实现） | 聊天视图（三种投影中的聊天视图、压缩标记、自定义消息卡片）、输入框与图片占位符、斜杠命令与补全、扩展 UI 对话框、模型与 thinking、渲染安全与 CSP、设备密钥（仅 Chrome） | 5–7 |
-| M3 插件接口 + 最小任务插件联调（已实现） | 服务端提供插件宿主、按需树、只读子会话与实时流、面板、`resolveForm` 与幂等动作、持久表单、通知、`userPresence`、hold 和横幅；浏览器提供会话树中的插件节点、插件会话视图、节点面板、待处理区与表单、在场确认、横幅和通知。验收使用测试插件，并在 pi-agora 仓库与真实 daemon 做浏览器联调：子会话树、只读查看、待处理区、停止与返工、答复提问 | 3–5 |
+| M1 服务端核心（已实现） | 会话托管与 RPC 驱动、会话模型与快照切点（真实浏览器重连验证、`since` 增量条目与图片引用分离、单张图片大小上限实测）、游标与重连、控制队列与停止、写锁与只读解析（只读查看 fork 临时副本与 `parentSession` 修正）、会话切换（`session_start` 幂等）、项目信任（预判与及时弹窗）、请求来源校验（`Host`、`Origin`、`Sec-Fetch-Site`，只支持 Chrome）、附件与图片缓存 | 6–8 |
+| M2 前端核心（已实现） | 聊天视图（三种投影中的聊天视图、压缩标记、自定义消息卡片）、输入框与图片占位符、斜杠命令与补全、扩展 UI 对话框、模型与 thinking、渲染安全与 CSP | 5–7 |
+| M3 插件接口 + 最小任务插件联调（已实现） | 服务端提供插件宿主、按需树、只读子会话与实时流、面板、`resolveForm` 与幂等动作、持久表单、通知、hold 和横幅；浏览器提供会话树中的插件节点、插件会话视图、节点面板、待处理区与表单、横幅和通知。验收使用测试插件，并在 pi-agora 仓库与真实 daemon 做浏览器联调：子会话树、只读查看、待处理区、停止与返工、答复提问 | 3–5 |
 | M4 会议显示（切片 3） | `steps`、`timeline` 面板，会议动作和表单的联调 | 1–2 |
 | 合计 | | 18–26 |
 
@@ -56,20 +55,20 @@ pi-pane 和 pi-agora 的 MVP 按同样的三个切片推进，两仓的 roadmap 
 
 ### MVP 范围
 
-- 服务端：会话托管（每个主会话一个 pi RPC 子进程）、会话列表（尊重 `sessionDir`）、只读查看、写锁、会话切换、项目信任、停止与控制队列、鉴权、WebSocket 事件分发与重连、慢客户端处理、空闲回收与 hold、附件存储。
-- 前端：会话列表与树、聊天视图、输入框（发送、steer、follow-up、停止、图片占位符、斜杠命令）、模型与 thinking 选择、用量与费用、扩展 UI 对话框、待处理区、用户在场确认、设备密钥管理。
+- 服务端：会话托管（每个主会话一个 pi RPC 子进程）、会话列表（尊重 `sessionDir`）、只读查看、写锁、会话切换、项目信任、停止与控制队列、请求来源校验、WebSocket 事件分发与重连、慢客户端处理、空闲回收与 hold、附件存储。
+- 前端：会话列表与树、聊天视图、输入框（发送、steer、follow-up、停止、图片占位符、斜杠命令）、模型与 thinking 选择、用量与费用、扩展 UI 对话框、待处理区。
 - pane-bridge：图片顺序还原、多题表单通道、会话切换回报、项目信任决定、会话替换后的重绑定。
 - 插件接口：按 [plugin-api.md](plugin-api.md) 的全部内容。
 
 ### 必须测试的故障
 
 - 流式输出中杀掉 pi 进程：会话标为 `interrupted`，浏览器显示中断时的内容，再次发送能恢复。
-- 流式输出中杀掉 pi-pane 服务端后重启：旧的 pi 进程按进程身份被停止并确认退出后，才重新打开同一会话；浏览器重新配对后内容与会话文件一致。
+- 流式输出中杀掉 pi-pane 服务端后重启：旧的 pi 进程按进程身份被停止并确认退出后，才重新打开同一会话；浏览器重新打开后内容与会话文件一致。
 - 模拟断电：会话文件最后一行不完整时，只读解析和重新拉起都不出错。
 - 浏览器在流式输出中断网再恢复：不重复、不遗漏。
 - 重复请求：同一 `requestId` 的发送、同一 `idempotencyKey` 的动作只执行一次；处理中重复调用得到 `pending`，结束后再调用得到最终结果；同一 key 配不同内容被拒绝；两个标签页同时提交同一持久表单，只有一个生效。
 - 并发控制：两个标签页同时发送、一个发送一个停止、一个切换模型一个发送：落后的一方收到 `revisionChanged`，重新确认后才执行。
-- 服务端重启后旧标签页：不会把已失效的凭证通过 `BroadcastChannel` 交给新标签页，都回到配对页。
+- 服务端重启后旧标签页：恢复连接后自动重连，新开的标签页直接进入主界面。
 - 停止时 pi 不响应 `abort`：超时后强制结束，没有遗留进程。
 - 扩展命令在运行中切换会话：旧标签页收到切换提示，不会把消息发进新会话。
 - pi-agora 托管着某个会话时，在 pi-pane 里打开它：只读打开，不会同时写入。
@@ -102,6 +101,5 @@ pi-pane 和 pi-agora 的 MVP 按同样的三个切片推进，两仓的 roadmap 
 | 会话替换后 pane-bridge 没有重新就绪 | 图片顺序、表单、写锁请求失效 | 进程级保存连接、`bridgeReady` 之前不恢复输入；P0 第 9 项 |
 | 用户扩展在 RPC 模式下行为不同 | 部分扩展功能不可用 | 依赖 pi 的 RPC 降级；在文档中列出已知不支持的方法 |
 | 插件同步阻塞事件循环 | 整个服务端卡住 | 文档要求插件不做同步重计算；必要时引入 worker 隔离 |
-| 浏览器数据被清除或换端口 | 设备密钥丢失，需要重新批准设备 | 设置页和文档写明；由插件后台服务的配对流程处理 |
 | pane 协议升级后插件未跟上 | 插件被拒绝加载或显示错误 | 协议只在本仓库 plugin-api.md 定义；版本协商且至少兼容上一版；`@pi-pane/plugin-api` 契约测试 |
 | 前端体积随功能增长 | 违背轻量目标 | 设打包体积预算，CI 检查 |

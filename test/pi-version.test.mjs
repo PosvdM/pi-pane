@@ -231,7 +231,7 @@ test("服务端遇到未测过且无法核对规则的 pi：照常启动，横�
   assert.throws(() => readFileSync(path.join(dir, "home", "banners.json")), { code: "ENOENT" });
 });
 
-test("服务端：规则核对在后台进行，不推迟启动；核对结束后横幅更新帧推给已登录的客户端", async t => {
+test("服务端：规则核对在后台进行，不推迟启动；核对结束后横幅更新帧推给已连接的客户端", async t => {
   const dir = scratch(t, "pane-pi-bg-");
   let release; let calls = 0;
   const gate = new Promise(resolve => { release = resolve; });
