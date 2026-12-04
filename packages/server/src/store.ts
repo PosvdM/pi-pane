@@ -2,8 +2,9 @@ import { randomUUID } from "node:crypto";
 import { readFile, copyFile, mkdtemp, rm, writeFile, mkdir, readdir } from "node:fs/promises";
 import { createReadStream } from "node:fs";
 import { createInterface } from "node:readline";
+import { homedir } from "node:os";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { comparisonKey, realPathOrPending, type PiInstall } from "pi-hostkit";
 import { assert } from "./errors.js";
 import { firstUserText } from "./session-title.js";
@@ -65,6 +66,34 @@ async function readFirstUserText(file: string): Promise<string> {
     return "";
   } finally { lines.close(); input.destroy(); }
 }
+/**
+ * 按 pi `utils/paths.js` 的 `normalizePath` 展开设置和环境变量中的路径（pi 1.5.0–1.7.0 相同，pi 未从包入口导出）：
+ * Windows 上把 `/c/...`、`/mnt/c/...`、`/cygdrive/c/...` 转成盘符路径；`~`、`~/` 和 Windows 上的 `~\` 展开为主目录；
+ * `file://` URL 转成路径。相对路径原样返回，由调用方按 cwd 解析。
+ * 主目录与 `os.homedir()` 的取法一致，但读取传入的环境，pi 子进程使用同一份环境。
+ */
+export function expandPiPath(input: string, env: NodeJS.ProcessEnv = process.env): string {
+  const windows = process.platform === "win32";
+  let value = input;
+  if (windows && value.startsWith("/") && !value.startsWith("//") && !value.includes("\\")) {
+    const match = value.match(/^\/(?:mnt\/|cygdrive\/)?([a-z])(?:\/(.*))?$/i);
+    if (match) value = `${match[1].toUpperCase()}:\\${match[2]?.replaceAll("/", "\\") ?? ""}`;
+  }
+  const home = (windows ? env.USERPROFILE : env.HOME) || homedir();
+  if (value === "~") return home;
+  if (value.startsWith("~/") || windows && value.startsWith("~\\")) return path.join(home, value.slice(2));
+  if (/^file:\/\//.test(value)) return fileURLToPath(value);
+  return value;
+}
+/**
+ * 没有配置会话目录时 pi 为 cwd 使用的目录：`<agent 目录>/sessions/--<编码后的 cwd>--`，
+ * 编码去掉开头的一个路径分隔符，再把 `/`、`\`、`:` 换成 `-`。
+ * 依据：pi `dist/core/session-manager.js` 的 `getDefaultSessionDirPath()`（1.5.0–1.7.0 相同，未从包入口导出）。
+ */
+export function defaultSessionDir(agentDir: string, cwd: string): string {
+  const encoded = `--${path.resolve(cwd).replace(/^[/\\]/, "").replace(/[/\\:]/g, "-")}--`;
+  return path.join(path.resolve(agentDir), "sessions", encoded);
+}
 export class PiStore {
   private modules?: Promise<any>;
   constructor(readonly install: PiInstall, readonly agentDir: string, readonly tmpDir: string, private readonly env: NodeJS.ProcessEnv = process.env) {}
@@ -73,19 +102,29 @@ export class PiStore {
     const pi = await this.api();
     return { resources: pi.hasTrustRequiringProjectResources(cwd), saved: new pi.ProjectTrustStore(this.agentDir).get(cwd) };
   }
-  async sessionDir(cwd?: string): Promise<string> {
-    if (this.env.PI_CODING_AGENT_SESSION_DIR) return path.resolve(cwd ?? process.cwd(), this.env.PI_CODING_AGENT_SESSION_DIR.replace(/^~(?=[/\\\\])/, this.env.HOME ?? ""));
+  /**
+   * 新建、fork 和拉起 pi（`--session-dir`）使用的会话目录，取值与在 cwd 中运行的 pi 相同：
+   * `PI_CODING_AGENT_SESSION_DIR` 优先，其次是项目 `.pi/settings.json` 与全局 `settings.json` 的 `sessionDir`，
+   * 相对路径按 cwd 解析；都没有时用 pi 的默认目录 `defaultSessionDir()`。
+   */
+  async sessionDir(cwd: string): Promise<string> {
+    return await this.configuredSessionDir(cwd) ?? defaultSessionDir(this.agentDir, cwd);
+  }
+  /** 环境变量或设置指定的会话目录；cwd 省略时只读全局设置，相对路径按 pane 进程目录（环境变量）或 agent 目录（设置）解析。 */
+  private async configuredSessionDir(cwd?: string): Promise<string | undefined> {
+    const environment = this.env.PI_CODING_AGENT_SESSION_DIR;
+    if (environment) return path.resolve(cwd ?? process.cwd(), expandPiPath(environment, this.env));
     let setting: string | undefined;
     for (const file of [path.join(this.agentDir, "settings.json"), ...(cwd ? [path.join(cwd, ".pi/settings.json")] : [])]) {
       try { const value = JSON.parse((await readFile(file, "utf8")).replace(/^\uFEFF/, "")); if (typeof value.sessionDir === "string") setting = value.sessionDir; }
       catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
     }
-    return setting ? path.resolve(cwd ?? this.agentDir, setting.replace(/^~(?=[/\\])/, this.env.HOME ?? "")) : path.join(this.agentDir, "sessions");
+    return setting ? path.resolve(cwd ?? this.agentDir, expandPiPath(setting, this.env)) : undefined;
   }
   async list(cwds: string[] = []): Promise<any[]> {
     const pi = await this.api(); const unique = new Map<string, any>();
     const add = (rows: any[]) => { for (const row of rows) unique.set(fileKey(row.path), row); };
-    const root = await this.sessionDir();
+    const root = await this.configuredSessionDir() ?? path.join(this.agentDir, "sessions");
     add(await pi.SessionManager.listAll(root));
     // pi 默认存储按编码后的 cwd 分目录；显式传入根目录的 listAll 只读取该目录本身。
     if (fileKey(root) === fileKey(path.join(this.agentDir, "sessions")) && !this.env.PI_CODING_AGENT_SESSION_DIR) {

@@ -118,8 +118,11 @@ node <pi>/dist/bundle/cli.js --mode rpc
 
 快照视图（`GET /api/sessions/:id/snapshot`）的 `hosted` 表示写者是否接受输入，决定输入框能否发送，与列表的托管含义不同。列表不下发 `allMessagesText` 等消息全文。
 
-- 存储位置按 pi 的规则确定（依据：pi `docs/sessions.md`、`docs/settings.md`）：环境变量 `PI_CODING_AGENT_SESSION_DIR` 优先，其次是 agent 目录（默认 `~/.pi/agent`，可由 `PI_CODING_AGENT_DIR` 覆盖）下 `settings.json` 的 `sessionDir`，都没有时用 `<agent 目录>/sessions/`。
-- 项目的 `.pi/settings.json` 也可以设置 `sessionDir`（pi 在信任判断之前就读取它，依据：pi `docs/configuration.md`）。pi-pane 对已知的项目目录（打开过或新建过会话的 `cwd`）另外读取这个设置，把那里的会话一并列出。
+- 存储位置按 pi 的规则确定（依据：pi `docs/sessions.md`、`docs/settings.md`）：环境变量 `PI_CODING_AGENT_SESSION_DIR` 优先，其次是项目 `.pi/settings.json` 和 agent 目录（默认 `~/.pi/agent`，可由 `PI_CODING_AGENT_DIR` 覆盖）下 `settings.json` 的 `sessionDir`，项目设置覆盖全局设置。相对路径按会话的 `cwd` 解析；`~`、`~/`、`file://` URL 和 Windows 上的 `/c/...` 写法按 pi 的 `normalizePath` 展开（`store.ts` 的 `expandPiPath()`）。
+- 都没有配置时，与 pi 一样按 `cwd` 分目录：`<agent 目录>/sessions/--<编码后的 cwd>--/`，编码去掉开头的一个路径分隔符，再把 `/`、`\`、`:` 换成 `-`，例如 `D:\Harness\Pi` 对应 `--D--Harness-Pi--`。pi 没有从包入口导出这个规则，`store.ts` 的 `defaultSessionDir()` 按 pi `dist/core/session-manager.js` 的 `getDefaultSessionDirPath()` 实现（1.5.0–1.7.0 相同），`test/session-dir.test.mjs` 用 pi CLI 新建会话对照，pi 改变规则时该测试失败。
+- 新建会话、fork 和拉起 pi 时传给 `--session-dir` 的都是 `PiStore.sessionDir(cwd)` 的结果，终端 pi 在同一 `cwd` 下的 `/resume`、`--continue` 能找到 pi-pane 建的会话，pi 内的 `/new` 也写入同一目录。
+- 列表读取根目录（未配置时为 `<agent 目录>/sessions/`）本身和它的各个子目录，直接放在根目录里的会话文件也能列出和打开，托管时继续写原文件，pi-pane 不移动它们。
+- 项目的 `.pi/settings.json` 中的 `sessionDir` pi 在信任判断之前就读取（依据：pi `docs/configuration.md`）。pi-pane 对已知的项目目录（打开过或新建过会话的 `cwd`）另外读取这个设置，把那里的会话一并列出。
 - 用 pi 导出的 `SessionManager.listAll(sessionDir)` / `SessionManager.list(cwd, sessionDir)` 读取列表（依据：`dist/core/session-manager.d.ts`）。
 - 名称从会话元数据读取；托管期间收到 `session_info_changed` 时先更新名称，再通知插件上下文和主会话树。打开、只读刷新、重绑定和在线事件统一去除名称两端空白，并将空值归一化为未设置。名称缓存与普通 RPC 状态对象相互独立，名称刷新不改写该对象，状态查询也不会覆盖较新的名称；只读文件监视同样刷新名称。名称被清空后，标题使用首条文本用户消息的前 200 个完整 Unicode 字符；文本块以空格连接，去除两端空白后没有文本时插件协议使用会话 id，前端列表使用空字符串。目录、只读、托管记录和前端列表共用 `session-title.ts` 的名称与标题规则。
 - `PiStore.list()` 保留 pi 的原目录字段，并提供去除无消息占位语义的 `firstUserText`。占位字面量也可能是真实用户输入，适配层只在歧义时只读复核首条文本，不能按字面量一律删除。
