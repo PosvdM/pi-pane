@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { requireChrome, launch, openPaired, startWebServer, assertNoPageErrors, screenshot } from "./browser.mjs";
+import { requireChrome, launch, open, startWebServer, assertNoPageErrors, screenshot } from "./browser.mjs";
 import { piFixture, until } from "./helpers.mjs";
 import { snapshot } from "./client.mjs";
 import { draftKey as restoredDraftKey } from "../../packages/web/src/lib/restored.ts";
@@ -48,7 +48,7 @@ export async function setup(t, script, options = {}) {
   });
   state.server = await startWebServer(fixture, options.serverOptions?.(fixture) ?? {});
   state.browser = await launch(executablePath);
-  const { context, page } = await openPaired(state.browser, state.server);
+  const { context, page } = await open(state.browser, state.server);
   state.context = context; state.page = page; state.pages.push(page);
   page.setDefaultTimeout(15_000);
   t.diagnostic("Chrome 实际执行：" + state.browser.version());
@@ -78,8 +78,7 @@ export async function send(page, text, button) {
 
 export async function sessionView(state, page = state.page) {
   const id = await byId(page, "chat").getAttribute("data-session-id");
-  const credential = await page.evaluate(() => JSON.parse(sessionStorage.getItem("pi-pane.auth")).credential);
-  return snapshot(state.server, credential, id);
+  return snapshot(state.server, id);
 }
 
 export async function idle(state, page = state.page) {

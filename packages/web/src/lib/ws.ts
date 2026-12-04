@@ -1,5 +1,4 @@
-// 事件通道：一条 WebSocket。先用 HTTP 取一次性 ticket，连接后首帧鉴权；断线后自动重连并按各订阅的游标续订。
-import { api, ApiError } from "./api.ts";
+// 事件通道：一条 WebSocket。连接建立后服务端先发 banners；断线后自动重连并按各订阅的游标续订。
 import { Store } from "./store.ts";
 import type { PaneServerMessage, SessionRef, SessionStreamEvent, StreamCursor, TreeChange, TreeCursor } from "./types.ts";
 
@@ -15,7 +14,6 @@ const trees = new Map<string, TreeSubscription>();
 const listeners = new Set<(message: PaneServerMessage) => void>();
 
 let socket: WebSocket | null = null;
-let generation = 0;
 let retry = 0;
 let retryTimer: ReturnType<typeof setTimeout> | undefined;
 let heartbeat: ReturnType<typeof setInterval> | undefined;
@@ -89,32 +87,21 @@ function schedule(): void {
   clearTimeout(retryTimer);
   if (!running) return;
   const delay = Math.min(5000, 300 * 2 ** retry++);
-  retryTimer = setTimeout(() => { void connect(); }, delay);
+  retryTimer = setTimeout(connect, delay);
 }
 
 function teardown(): void {
   clearInterval(heartbeat);
-  const current = socket; socket = null; generation++;
+  const current = socket; socket = null;
   if (current) { current.onopen = current.onmessage = current.onclose = current.onerror = null; try { current.close(); } catch { /* 已关闭。 */ } }
   link.set({ state: "offline" });
 }
 
-async function connect(): Promise<void> {
+function connect(): void {
   if (!running || socket) return;
-  const mine = ++generation;
   link.set({ state: "connecting" });
-  let ticket: string;
-  try { ticket = (await api<{ ticket: string }>("/api/ws-ticket", {})).ticket; }
-  catch (error) {
-    if (mine !== generation) return;
-    link.set({ state: "offline" });
-    if (!(error instanceof ApiError && error.status === 401)) schedule();
-    return;
-  }
-  if (mine !== generation || !running) return;
   const ws = new WebSocket(`ws://${location.host}/ws`);
   socket = ws;
-  ws.onopen = () => ws.send(JSON.stringify({ type: "auth", ticket, paneProtocol: [1, 1] }));
   ws.onmessage = (event) => {
     let message: PaneServerMessage;
     try { message = JSON.parse(event.data); } catch { return; }
@@ -142,9 +129,9 @@ async function connect(): Promise<void> {
 
 export function start(): void {
   if (running) return;
-  running = true; retry = 0; void connect();
+  running = true; retry = 0; connect();
 }
 export function stop(): void { running = false; clearTimeout(retryTimer); teardown(); }
 
 addEventListener("offline", () => { if (running) teardown(); });
-addEventListener("online", () => { if (running) { retry = 0; clearTimeout(retryTimer); void connect(); } });
+addEventListener("online", () => { if (running) { retry = 0; clearTimeout(retryTimer); connect(); } });

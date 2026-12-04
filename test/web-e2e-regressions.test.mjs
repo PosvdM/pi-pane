@@ -4,7 +4,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { readSession } from "../packages/server/dist/store.js";
-import { openPaired } from "./fixtures/browser.mjs";
+import { open } from "./fixtures/browser.mjs";
 import { providerPath, uiExtensionPath, until } from "./fixtures/helpers.mjs";
 import { setup, byId, newSession, send, idle, sessionView, records, replyScript, secondTab, sessionItem, draftKey } from "./fixtures/web-e2e.mjs";
 
@@ -217,7 +217,7 @@ test("R4 Chrome 离线期间别页回答后，恢复只显示待答 confirm", { 
   const s = await hosted(t, replyScript("准备完成"), { ...extensionOptions, allowedErrors: networkErrors }); if (!s) return;
   const { page, context } = s;
   // 独立 context 使 setOffline 只影响 A；B 仍连接同一真实服务端。
-  const paired = await openPaired(s.browser, s.server); const other = paired.page;
+  const paired = await open(s.browser, s.server); const other = paired.page;
   s.pages.push(other); other.setDefaultTimeout(15_000);
   const view = await sessionView(s);
   await choose(other, view);

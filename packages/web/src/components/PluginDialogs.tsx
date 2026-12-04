@@ -1,23 +1,21 @@
-// 插件交给浏览器的弹窗与提示：表单、用户在场确认、横幅、通知、结果未知的动作（plugin-api.md“表单”“用户在场确认”“横幅”“通知”“动作”）。
+// 插件交给浏览器的弹窗与提示：表单、横幅、通知、结果未知的动作（plugin-api.md“表单”“横幅”“通知”“动作”）。
 import { useEffect, useRef, useState } from "preact/hooks";
-import { getOrCreateDevice, type DeviceInfo } from "../lib/device-key.ts";
 import { openFromResult, openNodeById } from "../lib/navigate.ts";
 import { sortBanners, visibleBanners } from "../lib/plugin-state.ts";
 import {
-  answerPresence, banners, deviceVersion, dismissNotification, formBusy, notifications, openForm, pendingOps, presence, queryForm, queryOp, runAction, settleOp, submitForm,
+  banners, dismissNotification, formBusy, notifications, openForm, pendingOps, queryForm, queryOp, runAction, settleOp, submitForm,
 } from "../lib/plugin-ui.ts";
 import { actionSpec, pluginName, plugins } from "../lib/plugins.ts";
 import { useStore } from "../lib/store.ts";
-import { toast } from "../lib/ui-state.ts";
 import type { BannerState, FieldGroupValue, FieldValue, FormAnswers, FormField, FormQuestion, FormSpec } from "../lib/types.ts";
 import { Markdown } from "./Message.tsx";
 import { expiresIn, nodeTitle, when } from "./Sidebar.tsx";
 
 /** 与 Modal 相同的结构；标题栏右侧放调用方给的按钮（如“稍后处理”）。 */
-function Shell({ title, aside, children, testid, extra }: { title: any; aside?: any; children: any; testid: string; extra?: string }) {
+function Shell({ title, aside, children, testid }: { title: any; aside?: any; children: any; testid: string }) {
   return (
     <div class="modal-back">
-      <div class={"modal wide" + (extra ? " " + extra : "")} role="dialog" data-testid={testid}>
+      <div class="modal wide" role="dialog" data-testid={testid}>
         <div class="modal-head"><span>{title}</span>{aside}</div>
         <div class="modal-body">{children}</div>
       </div>
@@ -203,54 +201,6 @@ export function FormDialog() {
   };
   return <FormBody key={open.key + form.revision} form={form} busy={open.submitting} error={open.error} updated={open.updated} aside={later}
     onSubmit={(values) => void send({ status: "submitted", values })} onCancel={() => void send({ status: "cancelled" })} />;
-}
-
-/** 用户在场确认：一次显示一个，没有关闭按钮，只能确认或拒绝；超时由服务端裁定，这里只显示倒计时。 */
-export function PresenceDialog() {
-  const queue = useStore(presence);
-  const request = queue[0];
-  const [device, setDevice] = useState<DeviceInfo | null>(null);
-  const [raw, setRaw] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [, tick] = useState(0);
-  // 密钥在确认框打开后被重置（本标签页或其他标签页）时重新读取，显示的设备与签名用的设备一致。
-  const version = useStore(deviceVersion);
-  useEffect(() => {
-    let live = true;
-    getOrCreateDevice().then((value) => { if (live) setDevice(value); }, () => { if (live) setDevice(null); });
-    return () => { live = false; };
-  }, [request?.id, version]);
-  useEffect(() => { setRaw(false); setBusy(false); }, [request?.id]);
-  useEffect(() => { if (!request?.expiresAt) return; const timer = setInterval(() => tick((n) => n + 1), 1000); return () => clearInterval(timer); }, [request?.id]);
-  if (!request) return null;
-  const left = request.expiresAt ? Math.max(0, Math.round((Date.parse(request.expiresAt) - Date.now()) / 1000)) : null;
-  const answer = async (confirm: boolean) => {
-    setBusy(true);
-    if (await answerPresence(request, confirm, device?.deviceId) === "deviceChanged") {
-      setBusy(false);
-      toast("签名设备已变化（密钥在其他标签页被重置），请核对新设备后重新确认", "error");
-    }
-  };
-  return (
-    <Shell testid="presence-dialog" extra="presence" title={<span class="presence-title"><span class="lock">🔐</span>需要你确认：{request.title}</span>}>
-      <div class="form-meta muted small">
-        <span class="src-tag">{pluginName(request.source)}</span> 发起
-        {left !== null && <> · <span data-testid="presence-countdown">{left} 秒后超时，超时视为未确认</span></>}
-        {queue.length > 1 && <> · 之后还有 {queue.length - 1} 项</>}
-      </div>
-      <Markdown text={request.summary} />
-      <table class="kv presence-kv"><tbody>
-        <tr><th>签名设备</th><td>{device ? <>{device.label}（本设备） · <code data-testid="presence-device" title={device.deviceId}>{device.deviceId.length > 16 ? device.deviceId.slice(0, 8) + "…" + device.deviceId.slice(-4) : device.deviceId}</code></> : "正在读取设备密钥…"}</td></tr>
-        {device && <tr><th>算法</th><td>{device.alg}</td></tr>}
-      </tbody></table>
-      <button class="link small" onClick={() => setRaw(!raw)}>{raw ? "▾" : "▸"} 签名内容（payload 原文）</button>
-      {raw && <pre class="plain payload" data-testid="presence-payload">{JSON.stringify(request.payload, null, 2)}</pre>}
-      <div class="modal-actions">
-        <button class="btn" data-testid="presence-reject" disabled={busy} onClick={() => void answer(false)}>拒绝</button>
-        <button class="btn primary" data-testid="presence-confirm" disabled={busy || !device} onClick={() => void answer(true)}>确认并签名</button>
-      </div>
-    </Shell>
-  );
 }
 
 function Banner({ banner }: { banner: BannerState }) {

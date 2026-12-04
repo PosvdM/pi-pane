@@ -8,27 +8,21 @@ export interface PluginHttpContext {
   host: PluginHost;
   request: IncomingMessage;
   url: URL;
-  credential: string;
   body(): Promise<any>;
   assertAccepting(): void;
 }
 
-/** 所有入口由 PaneServer 先完成 Host、Origin 和浏览器凭证校验。 */
+/** 所有入口由 PaneServer 先完成请求来源校验（Host、Origin、Sec-Fetch-Site）。 */
 export async function pluginHttp(context: PluginHttpContext): Promise<unknown> {
-  const { host, request, url, credential } = context;
+  const { host, request, url } = context;
   const pathname = url.pathname; const method = request.method;
   const body = async () => { const value = await context.body(); context.assertAccepting(); return value; };
-  const origin = (value: any) => host.presence.origin(value.connectionId, credential);
+  const origin = (value: any) => host.origin(value?.connectionId);
   if (method === "GET" && pathname === "/api/plugins") return { plugins: host.runtime.list() };
   if (method === "GET" && pathname === "/api/forms") return { forms: host.operations.pending() };
   if (method === "GET" && pathname === "/api/banners/removable") return { banners: host.banners.removable() };
   if (method === "POST" && pathname === "/api/banners/remove") {
     const value = await body(); host.banners.removeOrphan(value.source, value.id, origin(value), value.confirmed); return { status: "done" };
-  }
-  const presence = pathname.match(/^\/api\/presence\/([^/]+)$/);
-  if (method === "POST" && presence) {
-    const value = await body(); const caller = origin(value);
-    host.presence.respond(caller.connectionId, decodeURIComponent(presence[1]), value.response); return { status: "done" };
   }
   const route = pathname.match(/^\/api\/plugins\/([^/]+)\/(.+)$/);
   if (!route) return NOT_PLUGIN_ROUTE;

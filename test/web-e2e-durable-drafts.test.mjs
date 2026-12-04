@@ -9,7 +9,7 @@ import { png } from "../experiments/p0/b-bridge/images.mjs";
 import { prependDrafts } from "../packages/web/src/lib/draft.ts";
 import { ADOPT_SETTLE_MS, draftPrefix } from "../packages/web/src/lib/restored.ts";
 import { providerPath, until } from "./fixtures/helpers.mjs";
-import { openPaired, startWebServer } from "./fixtures/browser.mjs";
+import { open, startWebServer } from "./fixtures/browser.mjs";
 import { setup, byId, newSession, idle, sessionView, records, replyScript, sessionItem, observePage, draftKey } from "./fixtures/web-e2e.mjs";
 
 const webUi = fileURLToPath(new URL("./fixtures/web-ui.ts", import.meta.url));
@@ -201,7 +201,7 @@ test("#11 Chrome 停止已执行、结果返回前刷新发起页面：记录显
   const a = await create(s, "刷新甲");
   const drafts = await queueDrafts(s);
   // 另一个浏览器配置：不共享 localStorage 和 Web Lock。
-  const { context: profile, page: elsewhere } = await openPaired(s.browser, s.server); s.pages.push(elsewhere); elsewhere.setDefaultTimeout(15_000);
+  const { context: profile, page: elsewhere } = await open(s.browser, s.server); s.pages.push(elsewhere); elsewhere.setDefaultTimeout(15_000);
   t.after(() => profile.close().catch(() => {}));
   await choose(elsewhere, a);
   const held = await holdFirst(page, a.ref.id, "stop");
