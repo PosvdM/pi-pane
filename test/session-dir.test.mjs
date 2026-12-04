@@ -2,10 +2,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdir, readdir, readFile, utimes, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { PiStore, defaultSessionDir, fileKey } from "../packages/server/dist/store.js";
-import { piFixture, providerPath, until } from "./fixtures/helpers.mjs";
+import { isWin, piFixture, providerPath, until } from "./fixtures/helpers.mjs";
 import { startServer, pair, open, control, snapshot, request } from "./fixtures/client.mjs";
 
 /** 运行 pi CLI；stdin 关闭，打印模式不等待管道输入。 */
@@ -27,10 +27,13 @@ async function sessionFiles(root) {
   }
   return found;
 }
-/** 在 cwd 中用 pi CLI 的打印模式新建一个会话，返回 pi 写入的会话文件所在目录。 */
+/**
+ * 在 cwd 中用 pi CLI 的打印模式新建一个会话，返回 pi 写入的会话文件所在目录。
+ * 用参数指定假 provider 和模型，设置文件为空、损坏或不在预期位置时也能运行。
+ */
 async function piCliSessionDir(fixture, env) {
   const before = new Set((await sessionFiles(fixture.root)).map(fileKey));
-  await run(process.execPath, [fixture.install.cliEntry, "-p", "-e", providerPath, "对照"], { cwd: fixture.cwd, env, timeout: 60000 });
+  await run(process.execPath, [fixture.install.cliEntry, "-p", "-e", providerPath, "--provider", "p0-fake", "--model", "scripted", "对照"], { cwd: fixture.cwd, env, timeout: 60000 });
   // 假 provider 的请求日志也是 .jsonl，不算会话文件。
   const created = (await sessionFiles(fixture.root)).filter((file) => !before.has(fileKey(file)) && fileKey(file) !== fileKey(fixture.env.FAKE_REQUEST_LOG));
   assert.equal(created.length, 1, `pi CLI 应新建一个会话文件：${JSON.stringify(created)}`);
@@ -68,13 +71,16 @@ test("配置 sessionDir 或 PI_CODING_AGENT_SESSION_DIR 时，会话目录与 pi
       { name: "全局设置：~/ 开头", global: "~/tilde-sessions" },
       { name: "全局设置：~", global: "~" },
       { name: "项目设置覆盖全局设置", global: "relative-sessions", project: "project-sessions" },
+      // pi 合并设置时只跳过 undefined，项目设置的 null 和空字符串也覆盖全局设置，结果是默认目录。
+      { name: "项目设置为 null，覆盖全局设置", global: "relative-sessions", project: null },
+      { name: "项目设置为空字符串，覆盖全局设置", global: "relative-sessions", project: "" },
       { name: "环境变量：绝对路径", global: "relative-sessions", environment: path.join(fixture.root, "environment-sessions") },
       { name: "环境变量：相对路径", environment: "environment-relative" },
       { name: "环境变量：~/ 开头", environment: "~/environment-tilde" },
     ];
     for (const item of cases) {
       await writeFile(settings, JSON.stringify(item.global ? { ...original, sessionDir: item.global } : original));
-      await writeFile(project, JSON.stringify(item.project ? { sessionDir: item.project } : {}));
+      await writeFile(project, JSON.stringify("project" in item ? { sessionDir: item.project } : {}));
       const env = withoutSessionDir(fixture); if (item.environment) env.PI_CODING_AGENT_SESSION_DIR = item.environment;
       const store = new PiStore(fixture.install, fixture.agentDir, path.join(fixture.root, "tmp"), env);
       const pane = await store.sessionDir(fixture.cwd);
@@ -115,5 +121,98 @@ test("PI_CODING_AGENT_DIR 以 ~/ 开头时按 pi 的规则展开，默认会话�
     const agentDir = path.join(fixture.home, "tilde-agent");
     assert.equal(server.sessions.store.agentDir, agentDir);
     assert.equal(await server.sessions.store.sessionDir(fixture.cwd), defaultSessionDir(agentDir, fixture.cwd));
+  } finally { await server?.close(); await fixture.cleanup(); }
+});
+
+test("PI_CODING_AGENT_DIR 未设置或为空时，主目录按 pi 子进程的 os.homedir() 取，HOME 与 USERPROFILE 不同时也与 pi CLI 一致", { timeout: 300000 }, async () => {
+  const fixture = await piFixture(reply); let server;
+  try {
+    const settings = JSON.parse(await readFile(path.join(fixture.agentDir, "settings.json"), "utf8"));
+    // os.homedir() 在 Windows 上取 USERPROFILE，其他平台取 HOME；两处都放设置，由 pi 自己选。
+    const posixHome = path.join(fixture.root, "home-posix"); const windowsHome = path.join(fixture.root, "home-windows");
+    const expectedHome = isWin ? windowsHome : posixHome;
+    const writeSettings = async (relative, value) => {
+      for (const home of [posixHome, windowsHome]) {
+        await mkdir(path.join(home, relative), { recursive: true }); await writeFile(path.join(home, relative, "settings.json"), JSON.stringify(value));
+      }
+    };
+    await writeSettings(path.join(".pi", "agent"), settings);
+    await writeSettings("tilde-agent", { ...settings, sessionDir: "~/tilde-sessions" });
+    const base = { ...withoutSessionDir(fixture), HOME: posixHome, USERPROFILE: windowsHome };
+    const cases = [
+      { name: "未设置", agentDir: undefined, expectedAgentDir: path.join(expectedHome, ".pi", "agent") },
+      { name: "空值", agentDir: "", expectedAgentDir: path.join(expectedHome, ".pi", "agent") },
+      // agent 目录和设置里 sessionDir 的 `~` 都按 pi 子进程的主目录展开。
+      { name: "~/ 开头", agentDir: "~/tilde-agent", expectedAgentDir: path.join(expectedHome, "tilde-agent") },
+    ];
+    for (const item of cases) {
+      const env = { ...base }; if (item.agentDir === undefined) delete env.PI_CODING_AGENT_DIR; else env.PI_CODING_AGENT_DIR = item.agentDir;
+      server = await startServer(fixture, { env, agentDir: undefined });
+      assert.equal(server.sessions.store.agentDir, item.expectedAgentDir, item.name);
+      const pane = await server.sessions.store.sessionDir(fixture.cwd);
+      await server.close(); server = undefined;
+      assert.ok(fileKey(pane).startsWith(fileKey(expectedHome)), `${item.name}：${pane}`);
+      assert.equal(fileKey(pane), fileKey(await piCliSessionDir(fixture, env)), item.name);
+    }
+  } finally { await server?.close(); await fixture.cleanup(); }
+});
+
+test("相对的 PI_CODING_AGENT_DIR 按会话 cwd 解析，pi-pane 拉起的 pi 与在该 cwd 运行的 pi CLI 使用同一会话目录", { timeout: 300000 }, async () => {
+  const fixture = await piFixture(reply); let server;
+  try {
+    // pane 进程目录与会话 cwd 不同，相对路径按前者解析就会出错。
+    assert.notEqual(fileKey(process.cwd()), fileKey(fixture.cwd));
+    const settings = JSON.parse(await readFile(path.join(fixture.agentDir, "settings.json"), "utf8"));
+    const profile = path.join(fixture.cwd, ".pi-profile"); await mkdir(profile, { recursive: true });
+    const env = { ...withoutSessionDir(fixture), PI_CODING_AGENT_DIR: ".pi-profile" };
+    const cases = [
+      { name: "默认目录", sessionDir: undefined, expected: defaultSessionDir(profile, fixture.cwd) },
+      { name: "全局设置的相对 sessionDir", sessionDir: "profile-sessions", expected: path.join(fixture.cwd, "profile-sessions") },
+    ];
+    for (const item of cases) {
+      await writeFile(path.join(profile, "settings.json"), JSON.stringify(item.sessionDir ? { ...settings, sessionDir: item.sessionDir } : settings));
+      server = await startServer(fixture, { env, agentDir: undefined }); const token = await pair(server);
+      const initial = await open(server, token, fixture);
+      assert.equal(fileKey(path.dirname(initial.sessionFile)), fileKey(item.expected), item.name);
+      // 发送一条消息，确认 pi 按传入的 --session-dir 把会话写到同一位置。
+      const sent = await control(server, token, initial, { type: "prompt", message: item.name }); assert.equal(sent.code, 200, JSON.stringify(sent));
+      const id = sent.value.snapshot.ref.id;
+      const done = await until(async () => { const s = await snapshot(server, token, id); return s.status === "idle" && s.entries.filter((e) => e.type === "message").length >= 2 && s; }, 20000);
+      assert.equal(fileKey(path.dirname(done.sessionFile)), fileKey(item.expected), item.name);
+      await control(server, token, done, { type: "close" });
+      assert.equal((await request(server, token, "/api/sessions")).code, 200, item.name);
+      await server.close(); server = undefined;
+      assert.equal(fileKey(await piCliSessionDir(fixture, env)), fileKey(item.expected), item.name);
+    }
+  } finally { await server?.close(); await fixture.cleanup(); }
+});
+
+test("设置文件为零字节或损坏时，只舍弃出错的那一层，会话目录与 pi CLI 相同，列表和打开不失败", { timeout: 300000 }, async () => {
+  const fixture = await piFixture(reply); const env = withoutSessionDir(fixture); let server;
+  try {
+    const settings = path.join(fixture.agentDir, "settings.json");
+    const project = path.join(fixture.cwd, ".pi", "settings.json"); await mkdir(path.dirname(project), { recursive: true });
+    const withGlobal = JSON.stringify({ sessionDir: "global-sessions" });
+    const cases = [
+      { name: "全局设置为零字节", global: "", expected: defaultSessionDir(fixture.agentDir, fixture.cwd) },
+      { name: "全局设置不是有效的 JSON", global: "{", expected: defaultSessionDir(fixture.agentDir, fixture.cwd) },
+      { name: "全局设置是 null", global: "null", expected: defaultSessionDir(fixture.agentDir, fixture.cwd) },
+      { name: "项目设置为零字节，沿用全局设置", global: withGlobal, project: "", expected: path.join(fixture.cwd, "global-sessions") },
+      { name: "项目设置不是有效的 JSON，沿用全局设置", global: withGlobal, project: "{\"sessionDir\":", expected: path.join(fixture.cwd, "global-sessions") },
+    ];
+    const store = new PiStore(fixture.install, fixture.agentDir, path.join(fixture.root, "tmp"), env);
+    for (const item of cases) {
+      await writeFile(settings, item.global); await writeFile(project, item.project ?? "{}");
+      assert.equal(fileKey(await store.sessionDir(fixture.cwd)), fileKey(item.expected), item.name);
+      assert.ok(Array.isArray(await store.list([fixture.cwd])), item.name);
+      assert.equal(fileKey(await piCliSessionDir(fixture, env)), fileKey(item.expected), item.name);
+    }
+    // 服务端：全局设置为零字节时，列表和打开都正常。
+    await rm(path.dirname(project), { recursive: true }); await writeFile(settings, "");
+    server = await startServer(fixture, { env }); const token = await pair(server);
+    assert.equal((await request(server, token, "/api/sessions")).code, 200);
+    const opened = await open(server, token, fixture);
+    assert.equal(fileKey(path.dirname(opened.sessionFile)), fileKey(defaultSessionDir(fixture.agentDir, fixture.cwd)));
+    assert.equal((await request(server, token, "/api/sessions")).code, 200);
   } finally { await server?.close(); await fixture.cleanup(); }
 });
