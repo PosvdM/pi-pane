@@ -120,7 +120,8 @@ node <pi>/dist/bundle/cli.js --mode rpc
 
 - 存储位置按 pi 的规则确定（依据：pi `docs/sessions.md`、`docs/settings.md`）：环境变量 `PI_CODING_AGENT_SESSION_DIR` 优先，其次是项目 `.pi/settings.json` 和 agent 目录（默认 `~/.pi/agent`，可由 `PI_CODING_AGENT_DIR` 覆盖）下 `settings.json` 的 `sessionDir`，项目设置覆盖全局设置。相对路径按会话的 `cwd` 解析；`~`、`~/`、`file://` URL 和 Windows 上的 `/c/...` 写法按 pi 的 `normalizePath` 展开（`store.ts` 的 `expandPiPath()`）。
 - 这些规则按 pi 子进程的环境和工作目录计算，传给 pi 的 `--session-dir` 与终端 pi 在同一 `cwd` 下的取值相同：
-  - 主目录（默认 agent 目录和 `~` 的展开）与 pi 子进程里的 `os.homedir()` 相同：Windows 上取 `USERPROFILE`，其他平台取 `HOME`，为空时取系统记录的主目录（`store.ts` 的 `piHomeDir()`）。`PI_CODING_AGENT_DIR` 为空时按未设置处理。
+  - 主目录（默认 agent 目录和 `~` 的展开）与 pi 子进程里的 `os.homedir()` 相同（`store.ts` 的 `piHomeDir()`）：Windows 上取 `USERPROFILE`，其他平台取 `HOME`，变量存在就用它的值，其他平台上空字符串也照用。传给 pi 的环境里没有这个变量时，其他平台取系统账号记录的主目录（`os.userInfo().homedir`）；Windows 上 Node 拉起子进程时从 pi-pane 进程补入 `USERPROFILE`，所以取 pi-pane 进程的主目录。`PI_CODING_AGENT_DIR` 为空时按未设置处理。
+  - 环境变量或设置里的会话目录展开后为空字符串时（例如 `HOME` 为空时的 `~`），与 pi 一样按未配置处理，使用默认目录；环境变量非空时不再读设置。
   - `PI_CODING_AGENT_DIR` 是相对路径时，pi 按自己的工作目录解析，pi-pane 同样按会话的 `cwd` 解析（`PiStore.agentDirFor(cwd)`），用它读取全局设置和计算默认会话目录。不针对某个项目的列表根目录按 pi-pane 进程的工作目录解析。
   - 设置文件按 pi 的 `SettingsManager` 读取：不存在或为零字节时是空设置；读取或解析出错、内容不是对象时只舍弃出错的那一层并打印警告，列表和打开请求不因此失败。合并时只跳过项目设置里没有写的 `sessionDir`；写成 `null` 或空字符串也覆盖全局设置，结果是使用默认目录。
   - 不用 pi 导出的 `SettingsManager.create()` 读取：它读取已有的设置文件时加锁文件。

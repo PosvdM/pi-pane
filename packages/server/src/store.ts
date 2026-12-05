@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readFile, copyFile, mkdtemp, rm, writeFile, mkdir, readdir } from "node:fs/promises";
 import { createReadStream } from "node:fs";
 import { createInterface } from "node:readline";
-import { homedir } from "node:os";
+import { homedir, userInfo } from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { comparisonKey, realPathOrPending, type PiInstall } from "pi-hostkit";
@@ -68,11 +68,19 @@ async function readFirstUserText(file: string): Promise<string> {
 }
 /**
  * pi 子进程里 `os.homedir()` 的结果（pi 1.5.0–1.7.0 的 `getAgentDir()` 和 `normalizePath` 都用它）。
- * pi 子进程使用传入的这份环境，而 `os.homedir()` 在 Windows 上读 `USERPROFILE`、其他平台读 `HOME`，
- * 为空时才取系统记录的主目录；所以按这份环境取值，不按 pane 进程自己的 `HOME`。环境就是 `process.env` 时与 `os.homedir()` 相同。
+ * pi 子进程使用传入的这份环境，所以按这份环境取值，不直接用 pane 进程自己的主目录。
+ * Node 24 的 `os.homedir()` 在 Windows 上读 `USERPROFILE`、其他平台读 `HOME`，变量存在就用它的值（其他平台上空字符串也照用；
+ * Windows 上为空或不足 3 个字符时报错，pi 无法启动，这里原样返回）。传入的环境里没有这个变量时：
+ * - 其他平台：子进程里也没有 `HOME`，`os.homedir()` 取系统账号记录的主目录，即 `os.userInfo().homedir`；
+ *   查不到账号时 pi 无法启动，这里退回 pane 进程的主目录。
+ * - Windows：Node（libuv）拉起子进程时会把缺少的 `USERPROFILE` 等必需变量从父进程补进环境，
+ *   pi 子进程由 pane 进程经 hostkit 拉起，得到的是 pane 进程的 `USERPROFILE`，所以取 pane 进程的 `os.homedir()`。
+ * 环境就是 `process.env` 时与 `os.homedir()` 相同。
  */
 export function piHomeDir(env: NodeJS.ProcessEnv = process.env): string {
-  return (process.platform === "win32" ? env.USERPROFILE : env.HOME) || homedir();
+  if (process.platform === "win32") return env.USERPROFILE ?? homedir();
+  if (env.HOME !== undefined) return env.HOME;
+  try { return userInfo().homedir; } catch { return homedir(); }
 }
 /**
  * 按 pi `settings-manager.js` 的 `loadFromStorage` 读取一层设置（pi 1.5.0–1.7.0 相同）：文件不存在或为零字节时是空设置；
@@ -141,25 +149,34 @@ export class PiStore {
   async sessionDir(cwd: string): Promise<string> {
     return await this.configuredSessionDir(cwd) ?? defaultSessionDir(this.agentDirFor(cwd), cwd);
   }
-  /** 环境变量或设置指定的会话目录；cwd 省略时只读全局设置，agent 目录和环境变量的相对路径按 pane 进程目录、设置的相对路径按 agent 目录解析。 */
+  /**
+   * 环境变量或设置指定的会话目录；cwd 省略时只读全局设置，agent 目录和环境变量的相对路径按 pane 进程目录、设置的相对路径按 agent 目录解析。
+   * 展开后为空字符串（如主目录为空时的 `~`）按未配置处理：pi 把这个空值交给 `SessionManager`，后者对空值使用默认目录。
+   * 环境变量非空时 pi 不再读设置，即使展开后为空。
+   */
   private async configuredSessionDir(cwd?: string): Promise<string | undefined> {
     const environment = this.env.PI_CODING_AGENT_SESSION_DIR;
-    if (environment) return path.resolve(cwd ?? process.cwd(), expandPiPath(environment, this.env));
+    if (environment) {
+      const expanded = expandPiPath(environment, this.env);
+      return expanded ? path.resolve(cwd ?? process.cwd(), expanded) : undefined;
+    }
     const agentDir = this.agentDirFor(cwd);
     const global = await readSettingsLayer(path.join(agentDir, "settings.json"));
     const project = cwd ? await readSettingsLayer(path.join(cwd, ".pi", "settings.json")) : {};
     // pi 合并两层设置时只跳过 undefined：项目设置写了 sessionDir，即使是 null 或空字符串，也覆盖全局设置；
     // 合并结果为空值时 pi 使用默认目录。非字符串的真值会让 pi 启动失败，这里按未配置处理。
     const setting = project.sessionDir !== undefined ? project.sessionDir : global.sessionDir;
-    return typeof setting === "string" && setting ? path.resolve(cwd ?? agentDir, expandPiPath(setting, this.env)) : undefined;
+    const expanded = typeof setting === "string" ? expandPiPath(setting, this.env) : "";
+    return expanded ? path.resolve(cwd ?? agentDir, expanded) : undefined;
   }
   async list(cwds: string[] = []): Promise<any[]> {
     const pi = await this.api(); const unique = new Map<string, any>();
     const add = (rows: any[]) => { for (const row of rows) unique.set(fileKey(row.path), row); };
-    const root = await this.configuredSessionDir() ?? path.join(this.agentDirFor(), "sessions");
+    const configured = await this.configuredSessionDir(); const root = configured ?? path.join(this.agentDirFor(), "sessions");
     add(await pi.SessionManager.listAll(root));
     // pi 默认存储按编码后的 cwd 分目录；显式传入根目录的 listAll 只读取该目录本身。
-    if (fileKey(root) === fileKey(path.join(this.agentDirFor(), "sessions")) && !this.env.PI_CODING_AGENT_SESSION_DIR) {
+    // 环境变量展开后为空时等于未配置，也按默认存储扫描子目录。
+    if (fileKey(root) === fileKey(path.join(this.agentDirFor(), "sessions")) && (configured === undefined || !this.env.PI_CODING_AGENT_SESSION_DIR)) {
       try { for (const entry of await readdir(root, { withFileTypes: true })) if (entry.isDirectory()) add(await pi.SessionManager.listAll(path.join(root, entry.name))); }
       catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
     }
