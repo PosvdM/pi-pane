@@ -13,7 +13,6 @@ test("名称和真实 pi 思考级别刷新快照，并在缓存提交后通知�
   const f = await piFixture(); const server = await startServer(f, { extraExtensions: [providerPath, uiExtension] });
   let a, b;
   try {
-    
     let result = await control(server, await open(server, f), { type: "prompt", message: "/pane-web-ready" });
     assert.equal(result.code, 200, JSON.stringify(result)); let state = result.value.snapshot;
     a = await connect(server); b = await connect(server);

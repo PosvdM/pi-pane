@@ -59,7 +59,7 @@ for (const fault of ["failed", "throw"]) test(`hostkit 恢复 ${fault} 真正解
     assert.equal(attempts, 2, "下一宿主仍执行旧写者恢复检查");
     assert.deepEqual(JSON.parse(await readFile(shared, "utf8")), previous);
     await assert.rejects(server.close(), AggregateError); await server.lock.release();
-    server = await startServer(f); assert.equal(server.sessions.recoveryDiagnostics.length, 1); 
+    server = await startServer(f); assert.equal(server.sessions.recoveryDiagnostics.length, 1);
     initial = await open(server, f, { sessionFile: target });
     const retry = await control(server, initial, { type: "prompt", message: "重启也须隔离" });
     assert.equal(retry.code, 503); assert.equal(retry.value.error, "stopIncomplete"); assert.equal(attempts, 2);

@@ -34,7 +34,6 @@ test("插件主会话适配区分历史与托管，未打开的 hold 在启动�
   const fixture = await piFixture(script);
   const server = await startServer(fixture, { idleReclaimMs: 5 });
   try {
-    
     await open(server, fixture);
     const api = server.sessions.mainSessions("test-plugin");
     const otherApi = server.sessions.mainSessions("another-plugin");
@@ -109,7 +108,6 @@ test("插件 hold 的关闭确认清空保活，旧 release 不影响随后登�
   const fixture = await piFixture(script);
   const server = await startServer(fixture);
   try {
-    
     const api = server.sessions.mainSessions("test-plugin");
     const sent = await send(server, await open(server, fixture),
       { type: "prompt", message: "等待关闭确认" });
@@ -148,7 +146,6 @@ test("主会话 new/rebind 保活留在原 id，新会话可在原 hold 仍存�
   const fixture = await piFixture(script);
   const server = await startServer(fixture, { idleReclaimMs: 5 });
   try {
-    
     const api = server.sessions.mainSessions("test-plugin");
     const sent = await send(server, await open(server, fixture),
       { type: "prompt", message: "原会话" });

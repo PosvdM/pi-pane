@@ -30,7 +30,6 @@ for (const scenario of ["empty", "extension-cancel", "provider-error"]) test(`æ‰
   await writeFile(settingsFile, JSON.stringify(settings));
   const server = await startServer(f, { idleReclaimMs: 0, extraExtensions: [providerPath, commands] });
   try {
-    
     const start = await control(server, await open(server, f), { type: "prompt", message: "/pane-test-wait 1" }); assert.equal(start.code, 200);
     let state = await snapshot(server, start.value.snapshot.ref.id);
     if (scenario !== "empty") {

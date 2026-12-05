@@ -34,7 +34,7 @@ test("已知项目目录在重启后保留，项目自定义 sessionDir 的历�
   await session(path.join(custom, "historical.jsonl"), "historical", f.cwd);
   server = await startServer(f, { env }); await open(server, f, { sessionFile: path.join(custom, "historical.jsonl") });
   assert.ok((await request(server, "/api/sessions")).value.sessions.some(row => row.id === "historical"));
-  await server.close(); server = await startServer(f, { env }); 
+  await server.close(); server = await startServer(f, { env });
   assert.ok((await request(server, "/api/sessions")).value.sessions.some(row => row.id === "historical"));
  } finally { await server?.close(); await f.cleanup(); }
 });

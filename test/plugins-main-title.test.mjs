@@ -45,7 +45,6 @@ test("在线事件、重绑定与磁盘名称入口统一归一化空白和清�
 test("目录、只读记录与树共用标题规则，保留真实占位字面量并覆盖无文本与文本块", { timeout: 60000 }, async () => {
   const f = await piFixture(); const server = await startServer(f);
   try {
-    
     const cases = [
       { id: "empty", messages: [], expected: "empty", list: { title: "" } },
       { id: "assistant-only", messages: [{ role: "assistant", content: "助手正文" }], expected: "assistant-only", list: { title: "" } },
@@ -137,7 +136,7 @@ test("真实主会话改名、清空及重启只读打开同步更新插件上�
     const metadata = (await readFile(file, "utf8")).trim().split("\n").map(line => JSON.parse(line)).filter(entry => entry.type === "session_info");
     assert.equal(metadata.at(-1).name, "", "真实 pi 将显式清空持久化为空字符串");
     off(); off = undefined; await server.close();
-    server = await startServer(f, { extraExtensions: [providerPath, extension] }); 
+    server = await startServer(f, { extraExtensions: [providerPath, extension] });
     api = server.sessions.mainSessions("test-plugin");
     const directory = await server.mainTree.snapshot({ openNodeIds: ["pane:session:named"], recentSince: new Date(0).toISOString() });
     assert.equal(server.sessions.records.has("named"), false);

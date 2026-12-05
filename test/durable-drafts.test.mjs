@@ -156,7 +156,6 @@ test("#10 服务端正常关停时清出排队的草稿（含图片）保存到�
     assert.equal(await requests(f), before, "关停时排队的消息不得发送");
 
     server = await startServer(f, { extraExtensions: [providerPath, uiExtension] });
-    
     // 会话尚未在新实例中打开，按会话 id 仍可读取。
     const listed = await request(server, `/api/sessions/${encodeURIComponent(state.ref.id)}/drafts`);
     assert.equal(listed.code, 200, JSON.stringify(listed));
@@ -213,7 +212,6 @@ for (const kind of ["stop", "close"]) {
 
       await server.close();
       server = await startServer(f, { extraExtensions: [providerPath, uiExtension] });
-      
       await open(server, f, { sessionFile: view.sessionFile });
       const stale = await request(server, route + "/control", body);
       assert.equal(stale.code, 409); assert.equal(stale.value.error, "epochChanged", "重启后幂等记录不在，旧 epoch 被拒绝，不重新执行");
