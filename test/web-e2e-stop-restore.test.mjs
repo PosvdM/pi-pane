@@ -8,7 +8,7 @@ import { png } from "../experiments/p0/b-bridge/images.mjs";
 import { prependDrafts } from "../packages/web/src/lib/draft.ts";
 import { providerPath, until } from "./fixtures/helpers.mjs";
 import { startWebServer } from "./fixtures/browser.mjs";
-import { setup, byId, newSession, idle, sessionView, records, replyScript, sessionItem, observePage, draftKey } from "./fixtures/web-e2e.mjs";
+import { setup, byId, newSession, idle, sessionView, records, replyScript, sessionItem, observePage, draftKey, watchRestart } from "./fixtures/web-e2e.mjs";
 
 const webUi = fileURLToPath(new URL("./fixtures/web-ui.ts", import.meta.url));
 const serverOptions = () => ({ extraExtensions: [providerPath, webUi] });
@@ -243,9 +243,8 @@ for (const kind of ["stop", "close"]) {
 test("取回草稿 Chrome 待放回的草稿在服务端同端口重启、重新打开后回到原会话输入框", { timeout: 150_000 }, async t => {
   const s = await setup(t, replyScript("预热完成"), {
     serverOptions,
-    // 旧页在服务端重启后自动重连，重发的会话 B 订阅不在新实例中，重取 B 的快照得到 404 后回到会话列表；旧视图在重连前后还可能发出一次 B 的状态查询。
-    // 只放行这两个 URL，次数在用例末尾断言。
-    allowedErrors: [/net::ERR_INTERNET_DISCONNECTED/, /net::ERR_CONNECTION_REFUSED/, /WebSocket connection to .* failed/, /status of 404 \(Not Found\) @ http:\/\/127\.0\.0\.1:\d+\/api\/sessions\/[^/]+\/(snapshot|query)$/],
+    // 旧页在服务端重启后会话 B 的 404 由 watchRestart 按标签页、会话和查询类型核对后放行，这里不放行任何 404。
+    allowedErrors: [/net::ERR_INTERNET_DISCONNECTED/, /net::ERR_CONNECTION_REFUSED/, /WebSocket connection to .* failed/],
   }); if (!s) return;
   const { page, context, fixture } = s;
   const b = await create(s, "重启乙");
@@ -268,16 +267,13 @@ test("取回草稿 Chrome 待放回的草稿在服务端同端口重启、重新
   } finally { deliver.release(); await page.unrouteAll({ behavior: "wait" }); }
 
   const origin = s.server.origin;
-  const sockets = []; page.on("websocket", ws => sockets.push(ws));
-  const missing = []; page.on("response", response => { if (response.status() === 404) missing.push(new URL(response.url()).pathname); });
+  const watch = watchRestart(page, b.ref.id);
   await context.setOffline(true);
   await s.server.close(); s.server = null;
   s.server = await startWebServer(fixture, { ...serverOptions(), port: Number(new URL(origin).port) });
   await context.setOffline(false);
   // 旧页自动重连；在同一浏览器配置中打开新页，localStorage 与旧页共享。
-  await page.waitForFunction(() => !document.querySelector('[data-testid="net-banner"]'), undefined, { timeout: 30_000 });
-  await page.waitForFunction(() => !document.querySelector('[data-testid="chat"]'));
-  const count = sockets.length;
+  await watch.reconnected();
   const fresh = observePage(await context.newPage()); s.pages.push(fresh); fresh.setDefaultTimeout(15_000);
   await fresh.goto(origin + "/");
   await byId(fresh, "sidebar").waitFor();
@@ -287,15 +283,8 @@ test("取回草稿 Chrome 待放回的草稿在服务端同端口重启、重新
   assert.deepEqual(await draftNodes(fresh), expected(draft), "会话 id 取自会话文件，重启后仍对应原会话");
   assert.deepEqual(await pending(fresh, a.ref.id), []);
   await noticeShown(fresh);
-  // 旧页的连接一直保持：重连之后没有再新建 WebSocket，也没有断线横幅。
-  assert.equal(sockets.length, count, "旧页重连后不应反复断线重连");
-  assert.ok(count >= 1 && !sockets.at(-1).isClosed(), "旧页重连后的连接保持打开");
-  assert.equal(await byId(page, "net-banner").count(), 0);
-  const base = `/api/sessions/${encodeURIComponent(b.ref.id)}`;
-  assert.equal(missing.filter(path => path === base + "/snapshot").length, 1, "旧页只重取一次快照");
-  assert.ok(missing.filter(path => path === base + "/query").length <= 1, "旧页至多一次状态查询落到新实例");
-  assert.deepEqual(missing.filter(path => path !== base + "/snapshot" && path !== base + "/query"), []);
-  assert.equal(fresh.paneErrors.filter(message => /status of 404/.test(message)).length, 0);
+  // 旧页的连接一直保持，404 只有会话 B 的一次快照和至多一次 state 查询；新页的 404 由收尾的错误检查拦下。
+  await watch.verify();
 });
 
 test("R9-3 取回草稿 Chrome 有排队消息时在输入框执行 /quit，关闭后只留下取回的草稿", { timeout: 120_000 }, async t => {

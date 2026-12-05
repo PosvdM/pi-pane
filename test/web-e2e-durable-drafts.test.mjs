@@ -10,14 +10,14 @@ import { prependDrafts } from "../packages/web/src/lib/draft.ts";
 import { ADOPT_SETTLE_MS, draftPrefix } from "../packages/web/src/lib/restored.ts";
 import { providerPath, until } from "./fixtures/helpers.mjs";
 import { open, startWebServer } from "./fixtures/browser.mjs";
-import { setup, byId, newSession, idle, sessionView, records, replyScript, sessionItem, observePage, draftKey } from "./fixtures/web-e2e.mjs";
+import { setup, byId, newSession, idle, sessionView, records, replyScript, sessionItem, observePage, draftKey, watchRestart } from "./fixtures/web-e2e.mjs";
 
 const webUi = fileURLToPath(new URL("./fixtures/web-ui.ts", import.meta.url));
 const serverOptions = () => ({ extraExtensions: [providerPath, webUi] });
 const text = value => [{ type: "text", text: value }];
 const hasUser = (view, value) => view.entries.some(entry => entry.message?.role === "user" && entry.message.content.some(block => block.text === value));
-// 打开会话的旧页在重启后重取快照得到 404 并回到会话列表，旧视图还可能发出一次状态查询；只放行这两个 URL，次数在用例末尾断言。
-const restartErrors = [/net::ERR_INTERNET_DISCONNECTED/, /net::ERR_CONNECTION_REFUSED/, /WebSocket connection to .* failed/, /status of 404 \(Not Found\) @ http:\/\/127\.0\.0\.1:\d+\/api\/sessions\/[^/]+\/(snapshot|query)$/];
+// 打开会话的旧页在重启后的 404 由 watchRestart 按标签页、会话和查询类型核对后放行，这里不放行任何 404。
+const restartErrors = [/net::ERR_INTERNET_DISCONNECTED/, /net::ERR_CONNECTION_REFUSED/, /WebSocket connection to .* failed/];
 
 async function dispatch(page, value, button) {
   const editor = byId(page, "composer");
@@ -143,7 +143,10 @@ test("#10 Chrome 服务端关停时排队的草稿（含图片）保存，重启
   await s.page.waitForFunction(key => localStorage.getItem(key) !== null, await draftKey(s.page, a.ref.id));
   const before = (await records(s.fixture.env.FAKE_REQUEST_LOG)).filter(row => row.kind === "request").length;
 
+  const watch = watchRestart(s.page, a.ref.id);
   const fresh = await restart(s);
+  await watch.reconnected();
+  await watch.verify();
   const [record] = await saved(s, a.ref.id);
   assert.equal(record.reason, "shutdown");
   assert.deepEqual(record.drafts, drafts.map(nodes => ({ nodes, uncertain: false })), "关停时清出的原草稿（含图片节点）保存在服务端");
@@ -194,9 +197,6 @@ test("#10 Chrome 服务端关停时排队的草稿（含图片）保存，重启
   await choose(fresh, b); await choose(fresh, a);
   assert.deepEqual(await draftNodes(fresh), want);
   assert.equal(await rows(fresh).count(), 0);
-  // 旧页没有反复重连：至多一次快照和一次状态查询的 404。
-  assert.ok(s.page.paneErrors.filter(message => /\/snapshot$/.test(message)).length <= 1);
-  assert.ok(s.page.paneErrors.filter(message => /\/query$/.test(message)).length <= 1);
 });
 
 test("#11 Chrome 停止已执行、结果返回前刷新发起页面：记录显示在待取回条中；另一独立浏览器配置也显示，两边同时放回只有一边拿到", { timeout: 150_000 }, async t => {
