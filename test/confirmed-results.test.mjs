@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { probeSessionWriterLock, isSameProcess } from "pi-hostkit";
 import { fileKey } from "../packages/server/dist/store.js";
 import { piFixture, providerPath, until } from "./fixtures/helpers.mjs";
-import { startServer, pair, open, control, snapshot } from "./fixtures/client.mjs";
+import { startServer, open, control, snapshot } from "./fixtures/client.mjs";
 
 for (const fault of ["query", "release", "cleanup-release"]) test(`取消切换后的 ${fault} 清理失败不覆盖已确认响应与幂等结果`, { timeout: 30000 }, async () => {
   const f = await piFixture({ fallback: { segments: [{ type: "text", text: "完成" }] } });
@@ -14,8 +14,8 @@ for (const fault of ["query", "release", "cleanup-release"]) test(`取消切换�
   await utimes(target, new Date(0), new Date(0));
   const server = await startServer(f, { extraExtensions: [providerPath, fileURLToPath(new URL("./fixtures/session-commands.ts", import.meta.url)), fileURLToPath(new URL("./fixtures/cancel-switch.ts", import.meta.url))] });
   try {
-    const token = await pair(server); const first = await control(server, token, await open(server, token, f), { type: "prompt", message: "启动" }); assert.equal(first.code, 200);
-    const state = await until(async () => { const s = await snapshot(server, token, first.value.snapshot.ref.id); return s.status === "idle" && s; });
+    const first = await control(server, await open(server, f), { type: "prompt", message: "启动" }); assert.equal(first.code, 200);
+    const state = await until(async () => { const s = await snapshot(server, first.value.snapshot.ref.id); return s.status === "idle" && s; });
     const handle = server.sessions.records.get(state.ref.id).handle;
     const events = []; const off = server.sessions.subscribe(state.ref.id, state.cursor, e => events.push(e.event));
     let injected = false; let received;
@@ -38,14 +38,14 @@ for (const fault of ["query", "release", "cleanup-release"]) test(`取消切换�
       if (command.type === "prompt") received = structuredClone(response);
       return response;
     };
-    const result = await control(server, token, state, { type: "prompt", message: "/pane-test-resume " + target }, { requestId: "confirmed-cancel" });
+    const result = await control(server, state, { type: "prompt", message: "/pane-test-resume " + target }, { requestId: "confirmed-cancel" });
     assert.equal(injected, true); assert.equal(result.code, 200, JSON.stringify(result)); assert.equal(result.value.status, "accepted");
     assert.equal(received.success, true); assert.equal(received.data.disposition, "handled"); assert.deepEqual(result.value.result, { handled: true }); assert.equal("response" in result.value, false);
     assert.equal(result.value.snapshot.sessionFile, state.sessionFile);
     assert.ok(events.some(e => e.type === "pane_diagnostic" && /切换后写锁清理未确认.*injected cleanup/.test(e.message)));
     await handle.exited; assert.equal(await isSameProcess(handle.identity), "gone");
     assert.equal((await probeSessionWriterLock(target)).held, false); assert.equal((await probeSessionWriterLock(state.sessionFile)).held, false);
-    const repeated = await control(server, token, state, { type: "prompt", message: "/pane-test-resume " + target }, { requestId: "confirmed-cancel" });
+    const repeated = await control(server, state, { type: "prompt", message: "/pane-test-resume " + target }, { requestId: "confirmed-cancel" });
     assert.equal(repeated.code, 200); assert.deepEqual(repeated.value, result.value, "同 requestId 重复返回已确认的真实响应，不缓存清理错误");
     assert.equal(server.sessions.reports.at(-1).leftovers.length, 0); off();
     if (fault === "cleanup-release") {

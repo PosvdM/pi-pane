@@ -40,7 +40,7 @@ export default function createPlugin() {
   let submitted = 0;
   /** @type {Record<string, number>} */
   const invocations = {};
-  /** @type {Map<string, { digest: string; result?: ActionResult; error?: unknown; failed?: boolean; retryable?: boolean }>} */
+  /** @type {Map<string, { digest: string; result?: ActionResult; error?: unknown; failed?: boolean }>} */
   const operations = new Map();
   /** @type {Map<string, string>} */
   const submissions = new Map();
@@ -75,14 +75,14 @@ export default function createPlugin() {
   /** @type {PanePlugin & { inspection(): Inspection }} */
   const plugin = {
     id: 'sample',
-    paneProtocol: [1, 1],
+    paneProtocol: [1, 2],
     async activate(context) {
       ctx = context;
       active = true;
       ctx.setBanner({ id: 'persistent', persistent: true, level: 'warning', title: '持久提示' });
       ctx.setBanner({ id: 'temporary', level: 'info', title: '临时提示' });
       if (!submitted) ctx.formAdded(structuredClone(question));
-      disposers.push(ctx.mainSessions.onChange(() => {}), ctx.userPresence.onDevicesChange(() => {}));
+      disposers.push(ctx.mainSessions.onChange(() => {}));
     },
     async deactivate() {
       active = false;
@@ -172,10 +172,10 @@ export default function createPlugin() {
     },
     actions: {
       list() {
-        return ['echo', 'slow', 'throw', 'form', 'presence', 'emit'].map(name => ({
+        return ['echo', 'slow', 'throw', 'form', 'emit'].map(name => ({
           id: 'sample.' + name, source: 'sample', title: '测试动作：' + name, scope: ['global', 'node'],
           ...(name === 'form' ? { hasForm: true } : {}),
-          ...(['slow', 'presence'].includes(name) ? { timeoutMs: 10 } : {}),
+          ...(name === 'slow' ? { timeoutMs: 10 } : {}),
         }));
       },
       async resolveForm(actionId) {
@@ -191,18 +191,15 @@ export default function createPlugin() {
         if (previous) {
           if (previous.digest !== summary) return { status: 'idempotencyConflict', message: '同一操作标识对应不同内容' };
           if (previous.failed) throw previous.error;
-          if (!previous.retryable) return structuredClone(previous.result ?? { status: 'pending' });
+          return structuredClone(previous.result ?? { status: 'pending' });
         }
-        const operation = { digest: summary, .../** @type {{ result?: ActionResult; error?: unknown; failed?: boolean; retryable?: boolean }} */ ({}) };
+        const operation = { digest: summary, .../** @type {{ result?: ActionResult; error?: unknown; failed?: boolean }} */ ({}) };
         operations.set(idempotencyKey, operation);
         invocations[content.actionId] = (invocations[content.actionId] ?? 0) + 1;
         try {
           if (content.actionId === 'sample.slow') await new Promise(resolve => setTimeout(resolve, 80));
           else if (content.actionId === 'sample.throw') throw new Error('示例动作异常');
-          else if (content.actionId === 'sample.presence') {
-            if (!ctx) throw new Error('示例插件未激活');
-            await ctx.userPresence.confirm({ title: '确认测试动作', summary: '请确认示例动作的输入。', payload: content.input?.fields ?? {}, origin, ...(content.input?.fields?.timeoutMs === undefined ? {} : { timeoutMs: Number(content.input.fields.timeoutMs) }) });
-          } else if (content.actionId === 'sample.emit') {
+          else if (content.actionId === 'sample.emit') {
             child.revision = ++revision;
             /** @type {TreeChange} */
             const change = { type: 'upsert', revision, node: structuredClone(child) };
@@ -219,12 +216,8 @@ export default function createPlugin() {
           operation.result = { status: 'ok', ...(typeof message === 'string' ? { message } : {}) };
           return structuredClone(operation.result);
         } catch (error) {
-          if (error && typeof error === 'object' && 'code' in error && error.code === 'timeout') {
-            operation.retryable = true;
-          } else {
-            operation.failed = true;
-            operation.error = error;
-          }
+          operation.failed = true;
+          operation.error = error;
           throw error;
         }
       },

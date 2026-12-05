@@ -12,15 +12,14 @@ import { setup, byId, newSession, send, sessionView, idle, records, replyScript,
 const messages = (disk, role) => disk.entries.filter(entry => entry.message?.role === role).map(entry => entry.message);
 const textOf = message => message.content.filter(block => block.type === "text").map(block => block.text).join("");
 
-test("Chrome 配对、新建会话和安全 Markdown 回复", { timeout: 90_000 }, async t => {
+test("Chrome 直接打开主界面、新建会话和安全 Markdown 回复", { timeout: 90_000 }, async t => {
   const reply = '完整回复开始\n\n```js\nconst answer = 42;\n```\n\n<img src=x onerror=alert(1)>\n\n[链接](javascript:alert(1))\n\n完整回复结束';
   const s = await setup(t, replyScript(reply)); if (!s) return;
   const { page, fixture } = s;
   // 项目资源使信任询问成为必经路径，不依赖本机配置。
   await mkdir(path.join(fixture.cwd, ".pi"));
   await writeFile(path.join(fixture.cwd, ".pi", "settings.json"), "{}");
-  assert.equal(new URL(page.url()).hash, "", "配对码必须从地址栏移除");
-  await screenshot(page, "e2e-paired-sidebar");
+  await screenshot(page, "e2e-sidebar");
   await newSession(page, fixture);
   await send(page, "请返回完整 Markdown 回复");
   const final = await idle(s);
@@ -43,12 +42,11 @@ test("Chrome 新会话首轮在跟随打开的快照之前结束，侧栏仍列�
   const { page, fixture, server } = s;
   await newSession(page, fixture);
   const placeholder = await byId(page, "chat").getAttribute("data-session-id");
-  const credential = await page.evaluate(() => JSON.parse(sessionStorage.getItem("pi-pane.auth")).credential);
   // 扣住跟随替换打开新会话的快照请求，直到首轮确实结束：重绑定时新会话先处于 idle、尚无条目，
   // 所以还要求助手回复已持久化、会话文件已创建。这样快照之后不再有 idle 事件。
   let followed = null, gate = null;
   const firstTurnDone = async id => {
-    const view = await snapshot(server, credential, id);
+    const view = await snapshot(server, id);
     return view.status === "idle" && view.inFlight?.phase === "idle" && view.sessionFile && existsSync(view.sessionFile)
       && view.entries.some(entry => entry.message?.role === "assistant" && textOf(entry.message) === "已回复");
   };

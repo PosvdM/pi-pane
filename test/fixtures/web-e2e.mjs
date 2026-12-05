@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { requireChrome, launch, openPaired, startWebServer, assertNoPageErrors, screenshot } from "./browser.mjs";
+import { requireChrome, launch, open, startWebServer, assertNoPageErrors, consoleText, screenshot } from "./browser.mjs";
 import { piFixture, until } from "./helpers.mjs";
 import { snapshot } from "./client.mjs";
 import { draftKey as restoredDraftKey } from "../../packages/web/src/lib/restored.ts";
@@ -24,7 +24,7 @@ export async function records(file) {
 export function observePage(page) {
   page.paneErrors = [];
   page.on("console", message => {
-    if (message.type() === "error" || /Content Security Policy/i.test(message.text())) page.paneErrors.push(`console: ${message.text()}`);
+    if (message.type() === "error" || /Content Security Policy/i.test(message.text())) page.paneErrors.push(consoleText(message));
   });
   page.on("pageerror", error => page.paneErrors.push(`pageerror: ${error.message}`));
   return page;
@@ -48,7 +48,7 @@ export async function setup(t, script, options = {}) {
   });
   state.server = await startWebServer(fixture, options.serverOptions?.(fixture) ?? {});
   state.browser = await launch(executablePath);
-  const { context, page } = await openPaired(state.browser, state.server);
+  const { context, page } = await open(state.browser, state.server);
   state.context = context; state.page = page; state.pages.push(page);
   page.setDefaultTimeout(15_000);
   t.diagnostic("Chrome 实际执行：" + state.browser.version());
@@ -78,8 +78,7 @@ export async function send(page, text, button) {
 
 export async function sessionView(state, page = state.page) {
   const id = await byId(page, "chat").getAttribute("data-session-id");
-  const credential = await page.evaluate(() => JSON.parse(sessionStorage.getItem("pi-pane.auth")).credential);
-  return snapshot(state.server, credential, id);
+  return snapshot(state.server, id);
 }
 
 export async function idle(state, page = state.page) {
@@ -94,15 +93,62 @@ export async function secondTab(state) {
   state.pages.push(page); page.setDefaultTimeout(15_000);
   await page.goto(state.server.origin);
   await byId(page, "sidebar").waitFor();
-  assert.deepEqual(await page.evaluate(() => JSON.parse(sessionStorage.getItem("pi-pane.auth"))),
-    await state.page.evaluate(() => JSON.parse(sessionStorage.getItem("pi-pane.auth"))), "新标签页必须经 BroadcastChannel 取得相同凭证");
-  assert.equal(new URL(page.url()).hash, "");
   const file = (await sessionView(state)).sessionFile;
   await sessionItem(page, file).click();
   await byId(page, "composer").waitFor();
   await page.waitForFunction(() => !document.querySelector('[data-testid="net-banner"]'));
   assert.equal(await byId(page, "chat").getAttribute("data-session-id"), (await sessionView(state)).ref.id);
   return page;
+}
+
+/**
+ * 在服务端同端口重启之前调用，观察打开主会话 sessionId 的旧页 page。新实例没有登记这个会话时，旧页重连后重发的订阅
+ * 收到 resync，重取快照得到一次 404 后回到会话列表。此外还可能有一次 state 查询的 404：重启前的会话事件排定了
+ * 200 ms 后的状态刷新（packages/web/src/lib/session.ts 的 scheduleStateRefresh），重启很快时它在重连之后、快照 404
+ * 退出会话之前触发，查询落到新实例；refreshState() 收到 404 不写入状态，也不重试。
+ *
+ * reconnected() 等旧页重连并回到会话列表；verify() 至少在重连 3 秒后断言连接保持、本页在此期间的 404 恰为上述两类，
+ * 并只把这几条从本页的错误记录中移除。其他标签页、其他会话、其他查询类型、重启之前或 verify() 之后的 404 仍按错误处理。
+ */
+export function watchRestart(page, sessionId) {
+  assert.deepEqual(page.paneErrors.filter(message => /status of 404/.test(message)), [], "重启前不应有 404");
+  const mark = page.paneErrors.length;
+  const base = `/api/sessions/${encodeURIComponent(sessionId)}`;
+  const sockets = []; page.on("websocket", ws => sockets.push(ws));
+  const missing = [];
+  page.on("response", response => {
+    if (response.status() !== 404) return;
+    let type; try { type = response.request().postDataJSON()?.type; } catch { /* GET 没有请求体。 */ }
+    missing.push({ path: new URL(response.url()).pathname, ...(type ? { type } : {}) });
+  });
+  let count = -1; let since = 0;
+  return {
+    async reconnected() {
+      await page.waitForFunction(() => !document.querySelector('[data-testid="net-banner"]'), undefined, { timeout: 30_000 });
+      await page.waitForFunction(() => !document.querySelector('[data-testid="chat"]'), undefined, { timeout: 15_000 });
+      await byId(page, "sidebar").waitFor();
+      count = sockets.length; since = Date.now();
+    },
+    async verify() {
+      assert.ok(count >= 0, "先调用 reconnected()");
+      const rest = since + 3000 - Date.now();
+      if (rest > 0) await page.waitForTimeout(rest);
+      assert.equal(sockets.length, count, "重连后不应反复断线重连");
+      assert.ok(count >= 1 && !sockets.at(-1).isClosed(), "重连后的连接保持打开");
+      assert.equal(await byId(page, "net-banner").count(), 0);
+      const snapshots = missing.filter(item => item.path === base + "/snapshot").length;
+      const states = missing.filter(item => item.path === base + "/query" && item.type === "state").length;
+      assert.equal(snapshots, 1, "只重取一次快照");
+      assert.ok(states <= 1, "至多一次 state 查询落到新实例");
+      assert.equal(missing.length, snapshots + states, `不应有其他 404：${JSON.stringify(missing)}`);
+      const escaped = base.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const expected = new RegExp(`^console: Failed to load resource: the server responded with a status of 404 \\(Not Found\\) @ http://127\\.0\\.0\\.1:\\d+${escaped}/(snapshot|query)$`);
+      const logged = page.paneErrors.slice(mark).filter(message => expected.test(message));
+      assert.equal(logged.length, missing.length, "控制台的 404 与响应一一对应");
+      page.paneErrors = [...page.paneErrors.slice(0, mark), ...page.paneErrors.slice(mark).filter(message => !expected.test(message))];
+      return { snapshots, states };
+    },
+  };
 }
 
 /** 侧栏中对应会话文件的条目；CSS 属性值中的反斜杠和引号需转义（Windows 路径）。 */

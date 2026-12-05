@@ -8,7 +8,7 @@ import { png } from "../experiments/p0/b-bridge/images.mjs";
 import { prependDrafts } from "../packages/web/src/lib/draft.ts";
 import { providerPath, until } from "./fixtures/helpers.mjs";
 import { startWebServer } from "./fixtures/browser.mjs";
-import { setup, byId, newSession, idle, sessionView, records, replyScript, sessionItem, observePage, draftKey } from "./fixtures/web-e2e.mjs";
+import { setup, byId, newSession, idle, sessionView, records, replyScript, sessionItem, observePage, draftKey, watchRestart } from "./fixtures/web-e2e.mjs";
 
 const webUi = fileURLToPath(new URL("./fixtures/web-ui.ts", import.meta.url));
 const serverOptions = () => ({ extraExtensions: [providerPath, webUi] });
@@ -240,10 +240,11 @@ for (const kind of ["stop", "close"]) {
   });
 }
 
-test("取回草稿 Chrome 待放回的草稿在服务端同端口重启、重新配对后回到原会话输入框", { timeout: 150_000 }, async t => {
+test("取回草稿 Chrome 待放回的草稿在服务端同端口重启、重新打开后回到原会话输入框", { timeout: 150_000 }, async t => {
   const s = await setup(t, replyScript("预热完成"), {
     serverOptions,
-    allowedErrors: [/status of 401 \(Unauthorized\)/, /net::ERR_INTERNET_DISCONNECTED/, /net::ERR_CONNECTION_REFUSED/, /WebSocket connection to .* failed/],
+    // 旧页在服务端重启后会话 B 的 404 由 watchRestart 按标签页、会话和查询类型核对后放行，这里不放行任何 404。
+    allowedErrors: [/net::ERR_INTERNET_DISCONNECTED/, /net::ERR_CONNECTION_REFUSED/, /WebSocket connection to .* failed/],
   }); if (!s) return;
   const { page, context, fixture } = s;
   const b = await create(s, "重启乙");
@@ -266,21 +267,24 @@ test("取回草稿 Chrome 待放回的草稿在服务端同端口重启、重新
   } finally { deliver.release(); await page.unrouteAll({ behavior: "wait" }); }
 
   const origin = s.server.origin;
+  const watch = watchRestart(page, b.ref.id);
   await context.setOffline(true);
   await s.server.close(); s.server = null;
   s.server = await startWebServer(fixture, { ...serverOptions(), port: Number(new URL(origin).port) });
   await context.setOffline(false);
-  // 旧页的凭证已失效，回到配对页；用新配对码在同一浏览器配置中重新配对，localStorage 与旧页共享。
-  await byId(page, "pair-page").waitFor({ timeout: 30_000 });
-  const paired = observePage(await context.newPage()); s.pages.push(paired); paired.setDefaultTimeout(15_000);
-  await paired.goto(`${origin}/#code=${s.server.auth.issuePairCode()}`);
-  await byId(paired, "sidebar").waitFor();
-  await sessionItem(paired, a.sessionFile).click();
-  await paired.waitForFunction(id => document.querySelector('[data-testid="chat"]')?.dataset.sessionId === id, a.ref.id);
-  await byId(paired, "composer").locator(".chip[data-asset-id]").waitFor();
-  assert.deepEqual(await draftNodes(paired), expected(draft), "会话 id 取自会话文件，重启后仍对应原会话");
-  assert.deepEqual(await pending(paired, a.ref.id), []);
-  await noticeShown(paired);
+  // 旧页自动重连；在同一浏览器配置中打开新页，localStorage 与旧页共享。
+  await watch.reconnected();
+  const fresh = observePage(await context.newPage()); s.pages.push(fresh); fresh.setDefaultTimeout(15_000);
+  await fresh.goto(origin + "/");
+  await byId(fresh, "sidebar").waitFor();
+  await sessionItem(fresh, a.sessionFile).click();
+  await fresh.waitForFunction(id => document.querySelector('[data-testid="chat"]')?.dataset.sessionId === id, a.ref.id);
+  await byId(fresh, "composer").locator(".chip[data-asset-id]").waitFor();
+  assert.deepEqual(await draftNodes(fresh), expected(draft), "会话 id 取自会话文件，重启后仍对应原会话");
+  assert.deepEqual(await pending(fresh, a.ref.id), []);
+  await noticeShown(fresh);
+  // 旧页的连接一直保持，404 只有会话 B 的一次快照和至多一次 state 查询；新页的 404 由收尾的错误检查拦下。
+  await watch.verify();
 });
 
 test("R9-3 取回草稿 Chrome 有排队消息时在输入框执行 /quit，关闭后只留下取回的草稿", { timeout: 120_000 }, async t => {

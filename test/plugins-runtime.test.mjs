@@ -79,18 +79,31 @@ const unavailable = error => error instanceof PaneError && error.code === "plugi
 const failed = error => error instanceof PaneError && error.code === "pluginFailed";
 const timeout = error => error instanceof PaneError && error.code === "pluginTimeout";
 
+test("版本按清单、实例和 pi-pane 三方交集协商：清单 [1, 2]、实例 [1, 1] 以 v1 加载；清单 [2, 2]、实例 [1, 1] 拒绝", async t => {
+  const f = await fixture(t);
+  const narrow = await f.plugin("narrow", { metadataProtocol: [1, 2], protocol: [1, 1] });
+  const disjoint = await f.plugin("disjoint", { metadataProtocol: [2, 2], protocol: [1, 1] });
+  const loaded = f.runtime([relative(f.home, narrow.directory), relative(f.home, disjoint.directory)]);
+  await loaded.runtime.start();
+  const [narrowState, disjointState] = loaded.runtime.list();
+  assert.equal(narrowState.state, "active");
+  assert.equal(narrowState.paneProtocol, 1);
+  assert.equal(narrow.control.context.paneProtocol, 1);
+  assert.equal(disjointState.state, "failed");
+});
+
 test("加载目录插件、协商双重范围并在激活前创建私有上下文", async t => {
   const f = await fixture(t);
-  const plugin = await f.plugin("sample", { metadataProtocol: [1, 3], protocol: [1, 2] });
+  const plugin = await f.plugin("sample", { metadataProtocol: [1, 3], protocol: [1, 4] });
   const loaded = f.runtime([relative(f.home, plugin.directory)]);
   const starting = loaded.runtime.start();
   assert.strictEqual(loaded.runtime.start(), starting);
   await starting;
   const [state] = loaded.runtime.list();
   assert.equal(state.state, "active");
-  assert.equal(state.paneProtocol, 1);
+  assert.equal(state.paneProtocol, 2);
   assert.strictEqual(loaded.runtime.get("sample"), plugin.control.instance);
-  assert.equal(plugin.control.context.paneProtocol, 1);
+  assert.equal(plugin.control.context.paneProtocol, 2);
   assert.equal(plugin.control.context.dataDir, join(f.home, "plugins", "sample"));
   assert.equal((await stat(plugin.control.context.dataDir)).isDirectory(), true);
   if (process.platform !== "win32") assert.equal((await stat(plugin.control.context.dataDir)).mode & 0o077, 0);
@@ -147,10 +160,10 @@ test("相对本地路径以配置目录为基准，与启动 cwd 无关", async 
   assert.equal(shadow.control.factories, 0);
 });
 
-test("元数据和实例范围必须同时支持协议 1", async t => {
+test("元数据和实例范围都必须与 pi-pane 支持的 [1, 2] 有交集", async t => {
   const f = await fixture(t);
-  const metadata = await f.plugin("metadata", { metadataProtocol: [2, 4] });
-  const instance = await f.plugin("instance", { protocol: [2, 4] });
+  const metadata = await f.plugin("metadata", { metadataProtocol: [3, 4] });
+  const instance = await f.plugin("instance", { protocol: [3, 4] });
   const invalid = await f.plugin("invalid", { protocol: [0, 1] });
   const healthy = await f.plugin("healthy");
   const loaded = f.runtime([metadata.directory, instance.directory, invalid.directory, healthy.directory]);

@@ -276,7 +276,7 @@ test("没有确定送达就放回原文：处理中、首发断网后放回一�
   await exact("新分支更早的消息").waitFor();
 });
 
-test("插件节点挂在项目分组下并与主会话按 sortKey 统一排序；打开插件节点后主会话迟到的 /new 结果不拉走视图；重连后已打开的面板重取；确认框跟随设备变化；窄屏不能拖动侧栏", { timeout: 120_000 }, async (t) => {
+test("插件节点挂在项目分组下并与主会话按 sortKey 统一排序；打开插件节点后主会话迟到的 /new 结果不拉走视图；重连后已打开的面板重取；窄屏不能拖动侧栏", { timeout: 120_000 }, async (t) => {
   const s = await setup(t, say, { serverOptions: () => ({ plugins: [pluginDir] }) }); if (!s) return;
   const { page, fixture } = s;
   await node(page, "uitest:session:a").waitFor();
@@ -328,28 +328,6 @@ test("插件节点挂在项目分组下并与主会话按 sortKey 统一排序�
   plugin().nodes.get("uitest:session:a").status = "paused";
   await s.context.setOffline(false);
   await panel.filter({ hasText: "paused" }).waitFor();
-
-  // 确认框打开后另一个标签页重置密钥：确认框改显示新设备，签名用的也是新设备。
-  const other = observePage(await s.context.newPage()); s.pages.push(other); other.setDefaultTimeout(15_000);
-  await other.goto(s.server.origin); await byId(other, "sidebar").waitFor();
-  plugin().addForm({ id: "pd", title: "提问：确认框打开后重置", presence: 30_000, fields: [{ id: "x", label: "答复", type: "text" }] });
-  await byId(page, "pending-item").filter({ hasText: "确认框打开后重置" }).click();
-  await byId(page, "form-submit").click();
-  await byId(page, "presence-dialog").waitFor();
-  const shown = byId(page, "presence-device");
-  await shown.waitFor();
-  const before = await shown.getAttribute("title");
-  await byId(other, "open-settings").click();
-  await other.getByRole("button", { name: "重置设备密钥" }).click();
-  await other.getByRole("button", { name: "重置", exact: true }).click();
-  await byId(other, "toast").filter({ hasText: "已重置设备密钥" }).waitFor();
-  await until(async () => (await shown.getAttribute("title")) !== before);
-  const after = await shown.getAttribute("title");
-  await byId(page, "presence-confirm").click();
-  await until(async () => (await byId(page, "pending-item").filter({ hasText: "确认框打开后重置" }).count()) === 0);
-  assert.equal(plugin().calls.presence.at(-1).formId, "pd");
-  assert.equal(plugin().calls.presence.at(-1).deviceId, after, "签名设备与确认框显示的一致");
-  await other.close(); s.pages.splice(s.pages.indexOf(other), 1);
 
   // 窄屏（≤760px）：侧栏是固定宽度的浮层，不显示拖动手柄，拖动也不改保存的宽度。
   const saved = await page.evaluate(() => localStorage.getItem("pi-pane.sidebarWidth"));

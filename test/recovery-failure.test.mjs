@@ -7,7 +7,7 @@ import { acquireSessionWriterLock, currentProcessIdentity, isSessionWriterLock, 
 import { RpcSubprocessDriver } from "../packages/server/dist/driver.js";
 import { fileKey } from "../packages/server/dist/store.js";
 import { piFixture, providerPath, containment } from "./fixtures/helpers.mjs";
-import { startServer, pair, open, control } from "./fixtures/client.mjs";
+import { startServer, open, control } from "./fixtures/client.mjs";
 
 for (const fault of ["failed", "throw"]) test(`hostkit 恢复 ${fault} 真正解锁后存档隔离，重启和其他宿主仍检查旧写者`, { timeout: 45000 }, async () => {
   const f = await piFixture(); const target = f.sessionPath("recovery-failure");
@@ -41,8 +41,8 @@ for (const fault of ["failed", "throw"]) test(`hostkit 恢复 ${fault} 真正解
     const lock = await acquireSessionWriterLock(...args); return isSessionWriterLock(lock) ? inject(lock) : lock;
   });
   try {
-    let token = await pair(server); let initial = await open(server, token, f, { sessionFile: target });
-    const denied = await control(server, token, initial, { type: "prompt", message: "禁止拉起" });
+    let initial = await open(server, f, { sessionFile: target });
+    const denied = await control(server, initial, { type: "prompt", message: "禁止拉起" });
     assert.equal(denied.code, 503); assert.equal(denied.value.error, "stopIncomplete"); assert.equal(attempts, 1);
     assert.equal((await probeSessionWriterLock(target)).held, false, "hostkit 失败路径已经释放内核锁");
     assert.deepEqual(JSON.parse(await readFile(shared, "utf8")), previous, "旧共享记录未被改写");
@@ -59,9 +59,9 @@ for (const fault of ["failed", "throw"]) test(`hostkit 恢复 ${fault} 真正解
     assert.equal(attempts, 2, "下一宿主仍执行旧写者恢复检查");
     assert.deepEqual(JSON.parse(await readFile(shared, "utf8")), previous);
     await assert.rejects(server.close(), AggregateError); await server.lock.release();
-    server = await startServer(f); assert.equal(server.sessions.recoveryDiagnostics.length, 1); token = await pair(server);
-    initial = await open(server, token, f, { sessionFile: target });
-    const retry = await control(server, token, initial, { type: "prompt", message: "重启也须隔离" });
+    server = await startServer(f); assert.equal(server.sessions.recoveryDiagnostics.length, 1);
+    initial = await open(server, f, { sessionFile: target });
+    const retry = await control(server, initial, { type: "prompt", message: "重启也须隔离" });
     assert.equal(retry.code, 503); assert.equal(retry.value.error, "stopIncomplete"); assert.equal(attempts, 2);
     assert.equal(server.sessions.snapshot(initial.ref.id).readonly, true);
     assert.deepEqual(JSON.parse(await readFile(diagnostic, "utf8")), saved);

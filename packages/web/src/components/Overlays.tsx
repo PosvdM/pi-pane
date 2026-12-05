@@ -1,11 +1,8 @@
 // 弹层：设置、模型与思考级别选择、会话信息、分叉、新建会话。
 import { useEffect, useState } from "preact/hooks";
-import { api } from "../lib/api.ts";
-import { logout } from "../lib/auth.ts";
-import { detectSupport, getOrCreateDevice, setDeviceLabel, type DeviceInfo } from "../lib/device-key.ts";
 import { control, current, openFile, query } from "../lib/session.ts";
 import { trees } from "../lib/tree.ts";
-import { registerDevice, removableBanners, removeBanner, resetDeviceKey } from "../lib/plugin-ui.ts";
+import { removableBanners, removeBanner } from "../lib/plugin-ui.ts";
 import { plugins } from "../lib/plugins.ts";
 import type { BannerState } from "../lib/types.ts";
 import { settings, updateSettings } from "../lib/settings.ts";
@@ -167,60 +164,26 @@ function PluginSettings() {
 
 function Settings() {
   const prefs = useStore(settings);
-  const [device, setDevice] = useState<DeviceInfo | null>(null);
-  const [deviceError, setDeviceError] = useState<string | null>(null);
-  const [code, setCode] = useState<string | null>(null);
-  const [label, setLabel] = useState("");
-  useEffect(() => {
-    const support = detectSupport();
-    if (!support.ok) { setDeviceError(support.reason); return; }
-    getOrCreateDevice().then((d) => { setDevice(d); setLabel(d.label); }, (e) => setDeviceError(e.message));
-  }, []);
   return (
     <Modal title="设置" onClose={close} testid="settings" wide>
-      <section>
-        <h3>设备密钥</h3>
-        {deviceError && <p class="error-text">不可用：{deviceError}</p>}
-        {device && (
-          <>
-            <table class="kv"><tbody>
-              <tr><th>设备 ID</th><td data-testid="device-id" title={device.deviceId}>{device.deviceId.slice(0, 12)}…</td></tr>
-              <tr><th>算法</th><td>{device.alg}</td></tr>
-              <tr><th>创建时间</th><td>{new Date(device.createdAt).toLocaleString("zh-CN")}</td></tr>
-            </tbody></table>
-            <div class="row">
-              <input class="text-input" value={label} onInput={(e) => setLabel(e.currentTarget.value)} aria-label="设备名称" />
-              <button class="btn" onClick={() => { setDeviceLabel(label); void registerDevice(); toast("已保存设备名称"); }}>保存名称</button>
-              <button class="btn danger" onClick={async () => {
-                const answer = await ask("重置设备密钥", "重置后会生成新的密钥，插件后台服务会把本浏览器当作新设备，需要重新批准。", [{ label: "取消", value: "no" }, { label: "重置", value: "yes", danger: true }]);
-                if (answer === "yes") { setDevice(await resetDeviceKey()); toast("已重置设备密钥"); }
-              }}>重置设备密钥</button>
-            </div>
-            <p class="muted small">私钥不可导出，只用于用户在场确认的签名。清除浏览器数据、换端口或换浏览器都等于一台新设备。</p>
-          </>
-        )}
-      </section>
       <section>
         <h3>显示</h3>
         <label class="check"><input type="checkbox" checked={prefs.showHidden} onChange={(e) => updateSettings({ showHidden: e.currentTarget.checked })} /> 显示隐藏消息（扩展设置为不显示的自定义消息）</label>
       </section>
       <PluginSettings />
-      <section>
-        <h3>浏览器</h3>
-        <div class="row">
-          <button class="btn" data-testid="add-browser" onClick={async () => { try { setCode((await api<{ code: string }>("/api/auth/code", {})).code); } catch (e) { toast((e as Error).message, "error"); } }}>添加浏览器</button>
-          <button class="btn danger" data-testid="logout" onClick={() => { close(); void logout(); }}>退出登录</button>
-        </div>
-        {code && <p>在另一个浏览器打开：<code class="select">{`${location.origin}/#code=${code}`}</code><br /><span class="muted small">配对码使用一次或十分钟后失效。</span></p>}
-      </section>
     </Modal>
   );
 }
 
+/** 依赖当前会话的弹层：会话被清空（如服务端重启后快照 404、打开插件节点）时关闭，界面回到会话列表。 */
+const SESSION_OVERLAYS = ["models", "thinking", "fork", "session-info"];
+
 export function Overlays() {
   const which = useStore(overlay);
-  const hosted = useStore(current)?.model?.view.hosted;
+  const state = useStore(current);
+  const hosted = state?.model?.view.hosted;
   if (!which) return null;
+  if (SESSION_OVERLAYS.includes(which) && !state) { setTimeout(() => { if (!current.get() && overlay.get() === which) overlay.set(null); }); return null; }
   if (["models", "thinking", "fork"].includes(which) && !hosted) { setTimeout(() => { overlay.set(null); toast("会话还没有启动，先发送一条消息"); }); return null; }
   switch (which) {
     case "settings": return <Settings />;

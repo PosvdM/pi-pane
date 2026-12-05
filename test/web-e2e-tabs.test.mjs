@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { screenshot, startWebServer } from "./fixtures/browser.mjs";
 import { until } from "./fixtures/helpers.mjs";
-import { setup, byId, newSession, send, sessionView, idle, records, slowReply, secondTab, observePage } from "./fixtures/web-e2e.mjs";
+import { setup, byId, newSession, send, sessionView, idle, records, slowReply, secondTab, observePage, watchRestart } from "./fixtures/web-e2e.mjs";
 
 test("Chrome 两个标签页并发发送时以真实 409 要求确认且只排队执行一次", { timeout: 120_000 }, async t => {
   const longReply = "并发测试的首条慢速输出：" + "甲乙丙丁戊己庚辛壬癸".repeat(12);
@@ -67,43 +67,97 @@ test("Chrome 两个标签页并发发送时以真实 409 要求确认且只排�
   } finally { release(); await other.unroute("**/api/sessions/*/control"); }
 });
 
-test("Chrome 服务端同端口重启后旧页收到 401，新页不能继承失效凭证", { timeout: 90_000 }, async t => {
+test("Chrome 服务端同端口重启后旧页自动重连，新页直接进入主界面", { timeout: 90_000 }, async t => {
   const s = await setup(t, { turns: [] }, {
-    allowedErrors: [
-      /Failed to load resource: the server responded with a status of 401 \(Unauthorized\)/,
-      /Failed to load resource: net::ERR_INTERNET_DISCONNECTED/,
-    ],
+    allowedErrors: [/Failed to load resource: net::ERR_INTERNET_DISCONNECTED/],
   }); if (!s) return;
   const { page, context, fixture } = s;
   await page.waitForFunction(() => !document.querySelector('[data-testid="net-banner"]'));
-  const oldAuth = await page.evaluate(() => JSON.parse(sessionStorage.getItem("pi-pane.auth")));
   const origin = s.server.origin;
-  let release;
-  const gate = new Promise(resolve => { release = resolve; });
-  // 保留旧页的内存凭证，先检查新页是否会经 BroadcastChannel 错误继承它。
-  await page.route("**/api/ws-ticket", async route => { await gate; await route.continue(); });
-  try {
-    await context.setOffline(true);
-    await byId(page, "net-banner").waitFor();
-    await s.server.close(); s.server = null;
-    s.server = await startWebServer(fixture, { port: Number(new URL(origin).port) });
-    assert.equal(s.server.origin, origin);
-    const freshInstance = await (await fetch(origin + "/api/instance")).json();
-    assert.notEqual(freshInstance.instanceId, oldAuth.instanceId);
-    await context.setOffline(false);
-    const other = observePage(await context.newPage()); s.pages.push(other); other.setDefaultTimeout(15_000);
-    await other.goto(origin);
-    await byId(other, "pair-page").waitFor();
-    assert.equal(await other.evaluate(() => sessionStorage.getItem("pi-pane.auth")), null);
-    assert.equal(await page.evaluate(() => JSON.parse(sessionStorage.getItem("pi-pane.auth")).credential), oldAuth.credential, "检查新标签页时旧页应仍持有旧凭证");
-    await screenshot(other, "e2e-restart-new-tab-pairing");
-    const unauthorized = page.waitForResponse(response => response.url().endsWith("/api/ws-ticket") && response.status() === 401);
-    release();
-    const response = await unauthorized;
-    assert.equal((await response.json()).instanceId, freshInstance.instanceId);
-    await byId(page, "pair-page").waitFor();
-    assert.equal(await page.evaluate(() => sessionStorage.getItem("pi-pane.auth")), null);
-    await byId(other, "pair-page").waitFor();
-    await screenshot(page, "e2e-restart-old-tab-pairing");
-  } finally { release(); await page.unroute("**/api/ws-ticket"); }
+  const before = await (await fetch(origin + "/api/instance")).json();
+  await context.setOffline(true);
+  await byId(page, "net-banner").waitFor();
+  await s.server.close(); s.server = null;
+  s.server = await startWebServer(fixture, { port: Number(new URL(origin).port) });
+  assert.equal(s.server.origin, origin);
+  assert.notEqual((await (await fetch(origin + "/api/instance")).json()).instanceId, before.instanceId);
+  await context.setOffline(false);
+  await page.waitForFunction(() => !document.querySelector('[data-testid="net-banner"]'), undefined, { timeout: 30_000 });
+  await byId(page, "sidebar").waitFor();
+  const other = observePage(await context.newPage()); s.pages.push(other); other.setDefaultTimeout(15_000);
+  await other.goto(origin);
+  await byId(other, "sidebar").waitFor();
+  await other.waitForFunction(() => !document.querySelector('[data-testid="net-banner"]'));
+  await screenshot(other, "e2e-restart-new-tab");
 });
+
+test("Chrome 打开主会话的页面在服务端同端口重启后保持连接，会话不在新实例中时回到会话列表", { timeout: 120_000 }, async t => {
+  // 重启阶段的 404 由 watchRestart 按标签页、会话和查询类型核对后放行，这里不放行任何 404。
+  const s = await setup(t, { turns: [{ segments: [{ type: "text", text: "重启前的回复" }] }] }, {
+    allowedErrors: [/Failed to load resource: net::ERR_INTERNET_DISCONNECTED/],
+  }); if (!s) return;
+  const { page, fixture } = s;
+  await newSession(page, fixture);
+  await send(page, "重启前的会话");
+  await idle(s);
+  const watch = watchRestart(page, await byId(page, "chat").getAttribute("data-session-id"));
+  await restartOffline(s);
+  await watch.reconnected();
+  await watch.verify();
+});
+
+test("Chrome 会话信息弹窗打开时服务端同端口重启，会话不在新实例中：弹窗关闭，会话列表可以操作", { timeout: 120_000 }, async t => {
+  const s = await setup(t, { turns: [{ segments: [{ type: "text", text: "重启前的回复" }] }] }, {
+    allowedErrors: [/Failed to load resource: net::ERR_INTERNET_DISCONNECTED/],
+  }); if (!s) return;
+  const { page, fixture } = s;
+  await newSession(page, fixture);
+  await send(page, "重启前的会话");
+  await idle(s);
+  await byId(page, "usage").click();
+  await byId(page, "session-info").waitFor();
+  await page.waitForFunction(() => document.querySelector('[data-testid="session-info"]')?.textContent.includes("Tokens"));
+  const watch = watchRestart(page, await byId(page, "chat").getAttribute("data-session-id"));
+  await restartOffline(s);
+  await watch.reconnected();
+  await byId(page, "session-info").waitFor({ state: "detached" });
+  // 会话列表可以操作：点“新建会话”能打开对话框。
+  await byId(page, "new-session").click({ timeout: 5000 });
+  await byId(page, "new-session-dialog").waitFor();
+  await watch.verify();
+});
+
+test("Chrome 重启后旧页重取快照以非 404 失败时按退避重试，快照恢复后得到 404 回到会话列表", { timeout: 120_000 }, async t => {
+  const s = await setup(t, { turns: [{ segments: [{ type: "text", text: "重启前的回复" }] }] }, {
+    allowedErrors: [/Failed to load resource: net::ERR_INTERNET_DISCONNECTED/, /status of 500 \(Internal Server Error\) @ http:\/\/127\.0\.0\.1:\d+\/api\/sessions\/[^/]+\/snapshot$/],
+  }); if (!s) return;
+  const { page, fixture } = s;
+  await newSession(page, fixture);
+  await send(page, "重启前的会话");
+  await idle(s);
+  const id = await byId(page, "chat").getAttribute("data-session-id");
+  // 重启后快照请求先返回 500（WebSocket 正常），并记下请求时间。
+  const failed = [];
+  await page.route(`**/api/sessions/${id}/snapshot`, route => { failed.push(Date.now()); return route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: "internal", message: "模拟的快照故障" }) }); });
+  const watch = watchRestart(page, id);
+  await restartOffline(s);
+  await page.waitForFunction(() => !document.querySelector('[data-testid="net-banner"]'), undefined, { timeout: 30_000 });
+  await until(() => failed.length >= 1);
+  await page.waitForTimeout(3000);
+  // 退避 0.5、1、2 秒：3 秒内至多 4 次请求，且相邻两次间隔不小于 400 ms。
+  assert.ok(failed.length >= 2 && failed.length <= 4, `快照请求 ${failed.length} 次`);
+  for (let i = 1; i < failed.length; i++) assert.ok(failed[i] - failed[i - 1] >= 400, `第 ${i} 次重试间隔 ${failed[i] - failed[i - 1]} ms`);
+  await page.unroute(`**/api/sessions/${id}/snapshot`);
+  await watch.reconnected();
+  await watch.verify();
+});
+
+/** 页面先断网，服务端在同一端口重启后再恢复网络。 */
+async function restartOffline(s) {
+  const origin = s.server.origin;
+  await s.context.setOffline(true);
+  await byId(s.page, "net-banner").waitFor();
+  await s.server.close(); s.server = null;
+  s.server = await startWebServer(s.fixture, { port: Number(new URL(origin).port) });
+  await s.context.setOffline(false);
+}

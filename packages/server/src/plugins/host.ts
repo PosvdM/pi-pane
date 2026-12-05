@@ -1,13 +1,12 @@
 import type {
   ActionSpec, CustomMessageRenderer, HistoryPage, MainSessionsApi, PaneHostContext, PanePlugin,
-  PanelSpec, SessionRef, SessionSnapshot, SessionStreamEvent, StreamCursor, TreeChange,
+  PanelSpec, RequestOrigin, SessionRef, SessionSnapshot, SessionStreamEvent, StreamCursor, TreeChange,
   TreeChildrenPage, TreeCursor, TreeNode, TreeSnapshot, TreeSnapshotRequest,
 } from "@pi-pane/plugin-api";
 import { AssetStore } from "../assets.js";
 import { assert, PaneError } from "../errors.js";
 import { BannerStore } from "./banners.js";
 import { PluginOperations } from "./operations.js";
-import { PresenceBroker } from "./presence.js";
 import { PluginRuntime } from "./runtime.js";
 
 export interface PluginHostOptions {
@@ -20,11 +19,27 @@ export interface PluginHostOptions {
 }
 interface PluginResources { releases: Set<() => void>; notifications: Set<string> }
 
+/**
+ * pane 协议 v1 的 `ctx.userPresence`。v2 删除了用户在场确认；协商结果为 v1 的插件仍能拿到这个对象，
+ * 但不弹任何界面：`confirm()` 立即以 `unsupported` 拒绝，`devices()` 返回空列表（plugin-api.md“版本”）。
+ */
+function legacyUserPresence(guard: () => void) {
+  return {
+    devices: (): never[] => { guard(); return []; },
+    onDevicesChange: (_listener: () => void): (() => void) => { guard(); return () => {}; },
+    confirm: async (_request: unknown): Promise<never> => {
+      guard();
+      throw Object.assign(new Error("pi-pane 不提供用户在场确认"), { code: "unsupported" as const });
+    },
+  };
+}
+
 /** 宿主仅提供通用能力；插件的后台协议与业务状态由插件自行处理。 */
 export class PluginHost {
   readonly runtime: PluginRuntime;
   readonly banners: BannerStore;
-  readonly presence = new PresenceBroker();
+  /** 在线的浏览器连接（WebSocket 的 connectionId），用于填写 RequestOrigin。 */
+  private readonly connections = new Set<string>();
   readonly operations: PluginOperations;
   private readonly resources = new Map<string, PluginResources>();
   private readonly subscriptions = new Map<string, Set<() => void>>();
@@ -61,6 +76,13 @@ export class PluginHost {
       catch (error) { console.error(`插件 ${state.source} 的持久表单对齐失败：`, error); }
     }));
   }
+  connect(connectionId: string): void { this.connections.add(connectionId); }
+  disconnect(connectionId: string): void { this.connections.delete(connectionId); }
+  /** 由服务端填写请求来源；connectionId 必须属于在线的浏览器连接。 */
+  origin(connectionId: unknown): RequestOrigin {
+    assert(typeof connectionId === "string" && this.connections.has(connectionId), "invalidOrigin", "请求来源与在线浏览器连接不匹配", 403);
+    return { client: "browser", connectionId, receivedAt: new Date().toISOString() };
+  }
   private context(source: string, paneProtocol: number, dataDir: string, current: () => boolean): PaneHostContext {
     const resource: PluginResources = { releases: new Set(), notifications: new Set() };
     this.resources.set(source, resource);
@@ -71,7 +93,6 @@ export class PluginHost {
       resource.releases.add(release); return release;
     };
     const main = this.options.mainSessions(source);
-    const presence = this.presence.api(source);
     return {
       paneProtocol, dataDir,
       log: {
@@ -97,15 +118,10 @@ export class PluginHost {
         onChange: (listener) => { guard(); return tracked(main.onChange(() => { if (current() && !this.closing) { try { listener(); } catch (error) { console.error(`插件 ${source} 的会话监听失败：`, error); } } })); },
         hold: (ref, reason) => { guard(); assert(ref?.source === "pane" && typeof ref.id === "string" && typeof reason === "string" && reason.length > 0 && reason.length <= 1000, "invalidHold", "保活请求无效"); return tracked(main.hold(ref, reason)); },
       },
-      userPresence: {
-        devices: () => { guard(); return presence.devices(); },
-        onDevicesChange: (listener) => { guard(); return tracked(presence.onDevicesChange(listener)); },
-        confirm: (request) => { guard(); return presence.confirm(request); },
-      },
+      ...(paneProtocol === 1 ? { userPresence: legacyUserPresence(guard) } : {}),
     };
   }
   private unavailable(source: string): void {
-    this.presence.cancelSource(source);
     this.operations.unavailable(source);
     this.banners.availability(source, false);
     this.options.emit({ type: "plugins", source, active: false });
@@ -249,7 +265,7 @@ export class PluginHost {
     return this.closePromise;
   }
   private async performClose(): Promise<void> {
-    this.closing = true; this.presence.close(); this.operations.close();
+    this.closing = true; this.connections.clear(); this.operations.close();
     try { await this.runtime.close(); } finally { this.banners.close(); }
   }
 }

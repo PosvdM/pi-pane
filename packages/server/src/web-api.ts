@@ -154,7 +154,7 @@ export interface PaneSavedDraftsList { records: PaneSavedDrafts[] }
 export type PaneClaimResult = { status: "claimed"; record: PaneSavedDrafts } | { status: "gone" };
 
 /** 错误响应体；HTTP 状态码见 architecture.md。 */
-export interface PaneErrorBody { error: string; message: string; instanceId: string }
+export interface PaneErrorBody { error: string; message: string }
 
 /** pi 扩展 UI 请求，经 WebSocket `ui_request` 推送。对话框带 expiresAt 时到期由 pi 按默认值处理。 */
 export type PaneUiRequest =
@@ -179,9 +179,6 @@ export type PaneUiAnswerResult = { status: "done" } | { status: "alreadyHandled"
 
 export interface PaneTrustRequest { id: string; cwd: string; expiresAt: string }
 
-/** 浏览器收到的用户在场确认；expiresAt 只用于显示倒计时，到期由服务端裁定。 */
-export interface PanePresenceRequest { id: string; title: string; summary: string; payload: unknown; source: string; expiresAt?: string }
-
 /** GET /api/plugins 的一项。 */
 export interface PanePluginState {
   locator: string;
@@ -194,7 +191,8 @@ export interface PanePluginState {
 
 /** 服务端经 WebSocket 推送给浏览器的消息。 */
 export type PaneServerMessage =
-  | { type: "banners"; banners: BannerState[]; paneProtocol?: number; connectionId?: string }
+  // 连接建立后的第一条消息。
+  | { type: "banners"; banners: BannerState[]; paneProtocol: number; connectionId: string }
   | { type: "banner"; banner: BannerState }
   | { type: "bannerCleared"; source: string; id: string }
   | { type: "tree"; source: string; change: TreeChange }
@@ -203,8 +201,6 @@ export type PaneServerMessage =
   | { type: "formsAligned" }
   | { type: "plugins"; source: string; active: boolean }   // 插件启用（含重新启用）或变为不可用
   | { type: "formRemoved"; source: string; formId: string; reason: FormRemovedReason }
-  | { type: "presence"; request: PanePresenceRequest }
-  | { type: "presenceClosed"; id: string; reason: "confirmed" | "cancelled" | "timeout" }
   | { type: "notification"; notification: PaneNotification }
   | ({ type: "session" } & import("@pi-pane/plugin-api").SessionStreamEvent)
   | { type: "ui_request"; ref: SessionRef; request: PaneUiRequest }

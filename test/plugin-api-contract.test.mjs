@@ -11,20 +11,20 @@ import createPlugin from './fixtures/pane-plugin/plugin.mjs';
 const REF = { source: 'sample', id: 'child' };
 const ROOT = 'sample:group:root';
 const CHILD = 'sample:session:child';
-const origin = { client: 'browser', connectionId: 'tab-1', deviceId: 'device-1', receivedAt: '2026-01-01T00:00:00.000Z' };
+const origin = { client: 'browser', connectionId: 'tab-1', receivedAt: '2026-01-01T00:00:00.000Z' };
 const request = { openNodeIds: [ROOT], recentSince: '2026-01-01T00:00:00.000Z' };
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const invocation = (actionId, idempotencyKey, message) => ({ actionId, idempotencyKey, ...(message === undefined ? {} : { input: { answers: [], fields: { message } } }) });
 const submission = (idempotencyKey, changes = {}) => ({ formId: 'question', revision: 1, outcome: { status: 'submitted', values: { answers: [] } }, idempotencyKey, ...changes });
 
-async function fixture(t, confirm = async () => ({ deviceId: 'device-1', publicKey: '公钥', alg: 'ECDSA-P256-SHA256', signature: '签名' })) {
+async function fixture(t) {
   const plugin = createPlugin();
   const banners = new Map();
-  const added = [], removed = [], confirmations = [];
-  const mainListeners = new Set(), deviceListeners = new Set();
+  const added = [], removed = [];
+  const mainListeners = new Set();
   const watch = listeners => listener => { listeners.add(listener); return () => listeners.delete(listener); };
   const ctx = {
-    paneProtocol: 1, dataDir: '测试目录', log: { info() {}, warn() {}, error() {} },
+    paneProtocol: PANE_PROTOCOL, dataDir: '测试目录', log: { info() {}, warn() {}, error() {} },
     notify() {}, panelChanged() {},
     formAdded(form) { added.push(structuredClone(form)); },
     formRemoved(id, reason) { removed.push({ id, reason }); },
@@ -32,14 +32,10 @@ async function fixture(t, confirm = async () => ({ deviceId: 'device-1', publicK
     clearBanner(id) { banners.delete(id); },
     listBanners() { return structuredClone([...banners.values()]); },
     mainSessions: { list: () => [], get: () => undefined, hold: () => () => {}, onChange: watch(mainListeners) },
-    userPresence: {
-      devices: () => [], onDevicesChange: watch(deviceListeners),
-      async confirm(req) { confirmations.push(req); return confirm(req); },
-    },
   };
   await plugin.activate(ctx);
   t.after(() => plugin.deactivate());
-  return { plugin, ctx, added, removed, confirmations, mainListeners, deviceListeners };
+  return { plugin, ctx, added, removed, mainListeners };
 }
 
 function diagnostics(program) {
@@ -145,15 +141,14 @@ async function hostProbe(ctx: API.PaneHostContext) {
   ctx.mainSessions.get('测试会话');
   ctx.mainSessions.onChange(() => {} )();
   ctx.mainSessions.hold(ref, '测试保活')();
-  const devices: API.PresenceDevice[] = ctx.userPresence.devices();
-  ctx.userPresence.onDevicesChange(() => {})();
-  const proof: API.UserPresenceProof = await ctx.userPresence.confirm({ title: '确认', summary: '测试', payload: answers, origin });
+  // @ts-expect-error pane 协议 v2 的上下文没有 userPresence。
+  void ctx.userPresence;
   ctx.notify({ id: '通知', source: 'sample', level: 'info', title: '测试通知' });
   ctx.panelChanged({ panelId: 'sample.panel', revision: 1, badgeCount: null });
   ctx.setBanner(banner); ctx.listBanners(); ctx.clearBanner(banner.id);
   ctx.formAdded({ id: '表单', source: 'sample', revision: 1, title: '测试', createdAt: origin.receivedAt });
   ctx.formRemoved('表单', 'withdrawn');
-  return { sessions, devices, proof, dataDir: ctx.dataDir, protocol: ctx.paneProtocol };
+  return { sessions, answers, dataDir: ctx.dataDir, protocol: ctx.paneProtocol };
 }
 void factory; void equivalent; void hostProbe;
 `;
@@ -198,13 +193,13 @@ test('协议协商拒绝双方畸形范围并选择通用版本交集', () => {
 test('示例包入口是同步工厂且实例状态隔离', async t => {
   const manifest = JSON.parse(await readFile(new URL('./fixtures/pane-plugin/package.json', import.meta.url), 'utf8'));
   assert.equal(manifest.piPane.entry, './plugin.mjs');
-  assert.deepEqual(manifest.piPane.paneProtocol, [1, 1]);
+  assert.deepEqual(manifest.piPane.paneProtocol, [1, 2]);
   const { default: factory } = await import(new URL(manifest.piPane.entry, new URL('./fixtures/pane-plugin/package.json', import.meta.url)));
   const first = factory(), second = factory();
   t.after(() => first.deactivate()); t.after(() => second.deactivate());
   assert.equal(first.then, undefined);
   assert.notEqual(first, second);
-  assert.equal(first.id, 'sample'); assert.deepEqual(first.paneProtocol, [1, 1]);
+  assert.equal(first.id, 'sample'); assert.deepEqual(first.paneProtocol, [1, 2]);
   await first.actions.invoke(invocation('sample.emit', '隔离'), origin);
   assert.equal((await first.tree.snapshot(request)).revision, 2);
   assert.equal((await second.tree.snapshot(request)).revision, 1);
@@ -214,7 +209,7 @@ test('示例包入口是同步工厂且实例状态隔离', async t => {
 });
 
 test('激活发布横幅、持久表单与面板，停用取消全部监听', async t => {
-  const { plugin, ctx, added, mainListeners, deviceListeners } = await fixture(t);
+  const { plugin, ctx, added, mainListeners } = await fixture(t);
   assert.equal(plugin.inspection().active, true);
   assert.deepEqual(ctx.listBanners(), [
     { id: 'persistent', persistent: true, level: 'warning', title: '持久提示' },
@@ -230,10 +225,10 @@ test('激活发布横幅、持久表单与面板，停用取消全部监听', as
   const trees = [], events = [];
   plugin.tree.subscribe({ epoch: 'sample-tree', revision: 1 }, change => trees.push(change));
   plugin.sessions.subscribe(REF, { epoch: 'sample-stream', seq: 0 }, event => events.push(event));
-  assert.equal(mainListeners.size, 1); assert.equal(deviceListeners.size, 1);
+  assert.equal(mainListeners.size, 1);
   await plugin.deactivate();
   assert.equal(plugin.inspection().active, false);
-  assert.equal(mainListeners.size, 0); assert.equal(deviceListeners.size, 0);
+  assert.equal(mainListeners.size, 0);
   await plugin.actions.invoke(invocation('sample.emit', '停用后'), origin);
   assert.deepEqual(trees, []); assert.deepEqual(events, []);
 });
@@ -331,7 +326,7 @@ test('持久表单按标识、版本和内容身份至多处理一次', async t 
 test('业务取消只移除一次表单，动作表单不进入持久待办列表', async t => {
   const { plugin, removed, added } = await fixture(t);
   const catalog = plugin.actions.list();
-  assert.deepEqual(catalog.map(action => action.id), ['sample.echo', 'sample.slow', 'sample.throw', 'sample.form', 'sample.presence', 'sample.emit']);
+  assert.deepEqual(catalog.map(action => action.id), ['sample.echo', 'sample.slow', 'sample.throw', 'sample.form', 'sample.emit']);
   assert.equal(catalog.find(action => action.id === 'sample.form').hasForm, true);
   const form = await plugin.actions.resolveForm('sample.form');
   assert.equal(form.id, 'action-form'); assert.equal(form.fields[0].id, 'message');
@@ -375,31 +370,10 @@ test('慢动作并发与调用端超时保留 pending，迟到结果成为最终
   assert.equal(plugin.inspection().invocations['sample.slow'], 1);
 });
 
-test('动作异常可观察且不重复执行，用户在场请求保留输入和来源', async t => {
-  const { plugin, confirmations } = await fixture(t);
+test('动作异常可观察且不重复执行', async t => {
+  const { plugin } = await fixture(t);
   const inv = invocation('sample.throw', '异常');
   await assert.rejects(plugin.actions.invoke(inv, origin), /示例动作异常/);
   await assert.rejects(plugin.actions.invoke(inv, origin), /示例动作异常/);
   assert.equal(plugin.inspection().invocations['sample.throw'], 1);
-  const presence = invocation('sample.presence', '确认', '需要确认');
-  assert.deepEqual(await plugin.actions.invoke(presence, origin), { status: 'ok', message: '需要确认' });
-  assert.deepEqual(await plugin.actions.invoke(presence, origin), { status: 'ok', message: '需要确认' });
-  assert.equal(confirmations.length, 1);
-  assert.deepEqual(confirmations[0], { title: '确认测试动作', summary: '请确认示例动作的输入。', payload: { message: '需要确认' }, origin });
-  await plugin.actions.invoke(invocation('sample.presence', '空输入'), origin);
-  assert.deepEqual(confirmations[1].payload, {});
-});
-
-test('用户在场超时不缓存为最终失败，相同身份可重试', async t => {
-  let count = 0;
-  const { plugin, confirmations } = await fixture(t, async () => {
-    if (++count === 1) throw Object.assign(new Error('用户确认超时'), { code: 'timeout' });
-    return { deviceId: 'device-1', publicKey: '公钥', alg: 'ECDSA-P256-SHA256', signature: '签名' };
-  });
-  const inv = invocation('sample.presence', '重试确认');
-  await assert.rejects(plugin.actions.invoke(inv, origin), error => error.code === 'timeout');
-  assert.equal((await plugin.actions.invoke(invocation('sample.presence', '重试确认', '其他内容'), origin)).status, 'idempotencyConflict');
-  assert.deepEqual(await plugin.actions.invoke(inv, origin), { status: 'ok' });
-  assert.deepEqual(await plugin.actions.invoke(inv, origin), { status: 'ok' });
-  assert.equal(confirmations.length, 2); assert.equal(plugin.inspection().invocations['sample.presence'], 2);
 });

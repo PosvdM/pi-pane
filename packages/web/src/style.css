@@ -44,10 +44,9 @@ a { color: var(--accent); }
 .check { display: flex; gap: 6px; align-items: center; margin: 8px 0; }
 .field { display: flex; flex-direction: column; gap: 4px; }
 
-/* 配对页 */
-.pair-page { height: 100%; display: flex; align-items: center; justify-content: center; }
-.pair-card { width: 380px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 24px; display: flex; flex-direction: column; gap: 12px; }
-.pair-card h1 { margin: 0; font-size: 22px; }
+/* 启动页：标签页标识确定之前显示 */
+.boot-page { height: 100%; display: flex; align-items: center; justify-content: center; }
+.boot-card { width: 380px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 24px; display: flex; flex-direction: column; gap: 12px; }
 
 /* 布局 */
 .shell { display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
@@ -315,10 +314,6 @@ body.resizing { cursor: col-resize; user-select: none; }
 .field-group { border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; }
 .field-group-item { display: flex; flex-direction: column; gap: 6px; padding: 6px 0; border-bottom: 1px dashed var(--line); }
 .form-actions { align-items: center; }
-.modal.presence { border-top: 4px solid var(--accent); width: 520px; }
-.presence-title { display: flex; align-items: center; gap: 8px; }
-.presence-kv { margin: 8px 0; }
-.payload { font-size: 12px; max-height: 180px; overflow: auto; }
 
 /* 代码高亮（highlight.js 的 class） */
 .hljs-keyword, .hljs-selector-tag, .hljs-built_in, .hljs-type { color: #8250df; }

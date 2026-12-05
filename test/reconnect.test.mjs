@@ -4,7 +4,7 @@ import { readFile, writeFile, mkdir } from "node:fs/promises";
 import path from "node:path";
 import { requireChrome, launch } from "./fixtures/browser.mjs";
 import { piFixture, until, delay } from "./fixtures/helpers.mjs";
-import { startServer, pair, open, control, snapshot } from "./fixtures/client.mjs";
+import { startServer, open, control, snapshot } from "./fixtures/client.mjs";
 import { connect } from "./fixtures/ws-client.mjs";
 import { readSession } from "../packages/server/dist/store.js";
 const head = "真实断线重连不能重复或遗漏，";
@@ -43,30 +43,28 @@ test("Node 客户端在流式输出中断网重连，按游标补齐且不重复
   const f = await piFixture(); let server; let first; let second;
   try {
     const middleGate = path.join(f.root, "release-middle"); const tailGate = path.join(f.root, "release-tail"); await f.setScript(gated(middleGate, tailGate)); server = await startServer(f);
-    const token = await pair(server); const initial = await open(server, token, f); const result = await control(server, token, initial, { type: "prompt", message: "重连测试" }); assert.equal(result.code, 200);
+    const initial = await open(server, f); const result = await control(server, initial, { type: "prompt", message: "重连测试" }); assert.equal(result.code, 200);
     const id = result.value.snapshot.ref.id;
-    const cut = await until(async () => { const s = await snapshot(server, token, id); return inFlightText(s) === head && s; });
-    first = await connect(server, token); first.subscribe(cut); await writeFile(middleGate, "");
+    const cut = await until(async () => { const s = await snapshot(server, id); return inFlightText(s) === head && s; });
+    first = await connect(server); first.subscribe(cut); await writeFile(middleGate, "");
     await until(() => first.messages.some(m => m.event?.assistantMessageEvent?.type === "text_delta"));
     const before = first.messages.filter(m => m.type === "session"); const cursor = before.at(-1).cursor; first.close();
     await writeFile(tailGate, "");
-    await until(async () => { const s = await snapshot(server, token, id); return s.cursor.seq > cursor.seq + 5; });
-    second = await connect(server, token); second.subscribe({ ...cut, cursor });
-    await until(async () => (await snapshot(server, token, id)).status === "idle");
+    await until(async () => { const s = await snapshot(server, id); return s.cursor.seq > cursor.seq + 5; });
+    second = await connect(server); second.subscribe({ ...cut, cursor });
+    await until(async () => (await snapshot(server, id)).status === "idle");
     await until(() => second.messages.some(m => m.event?.type === "pane_entries" && m.event.entries.some(e => e.message?.role === "assistant")));
     const all = [...before, ...second.messages.filter(m => m.type === "session")]; const rendered = projection(cut, all);
-    const final = await snapshot(server, token, id); const disk = await readSession(final.sessionFile);
+    const final = await snapshot(server, id); const disk = await readSession(final.sessionFile);
     assert.deepEqual(rendered.entries, disk.entries); assert.equal(rendered.text, reply);
     assert.equal(new Set(all.map(m => m.cursor.seq)).size, all.length);
   } finally { first?.close(); second?.close(); await server?.close(); await f.cleanup(); }
 });
 
 const browserScript = `
-window.harness = { events: [], credential: null, cursor: null, socket: null,
- async api(path, body) { const response = await fetch(path, { method: body ? 'POST' : 'GET', headers: { Authorization: 'Bearer ' + this.credential, ...(body ? { 'Content-Type': 'application/json' } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) }); const value = await response.json(); if (!response.ok) throw Error(JSON.stringify(value)); return value; },
- async pair(code) { const r = await fetch('/api/auth/pair', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({code}) }); this.credential = (await r.json()).credential; },
- async connect(ref, after) { const {ticket} = await this.api('/api/ws-ticket', {}); const socket = this.socket = new WebSocket(location.origin.replace('http:', 'ws:') + '/ws');
-  await new Promise((resolve, reject) => { socket.onopen = () => socket.send(JSON.stringify({type:'auth',ticket,paneProtocol:[1,1]})); socket.onerror = reject;
+window.harness = { events: [], cursor: null, socket: null,
+ async connect(ref, after) { const socket = this.socket = new WebSocket(location.origin.replace('http:', 'ws:') + '/ws');
+  await new Promise((resolve, reject) => { socket.onerror = reject;
   socket.onmessage = event => { const data = JSON.parse(event.data); if(data.type === 'banners') { socket.send(JSON.stringify({type:'subscribe',ref,after})); resolve(); } if(data.type === 'session') { this.events.push(data); this.cursor = data.cursor; } }; }); },
  disconnect() { this.socket.close(); this.socket = null; }
 };`;
@@ -80,18 +78,18 @@ test("Chrome 在真实离线窗口后按游标重连，增量视图与磁盘一�
     await writeFile(path.join(webRoot, "index.html"), '<!doctype html><meta charset="utf-8"><script src="/harness.js"></script>'); await writeFile(path.join(webRoot, "harness.js"), browserScript);
     server = await startServer(f, { webRoot });
     browser = await launch(executablePath); const context = await browser.newContext(); const page = await context.newPage();
-    await page.goto(server.origin); await page.evaluate(code => window.harness.pair(code), server.auth.issuePairCode());
-    const token = await pair(server); const initial = await open(server, token, f); const result = await control(server, token, initial, { type: "prompt", message: "Chrome 重连测试" }); assert.equal(result.code, 200);
-    const id = result.value.snapshot.ref.id; const cut = await until(async () => { const s = await snapshot(server, token, id); return inFlightText(s) === head && s; });
+    await page.goto(server.origin);
+    const initial = await open(server, f); const result = await control(server, initial, { type: "prompt", message: "Chrome 重连测试" }); assert.equal(result.code, 200);
+    const id = result.value.snapshot.ref.id; const cut = await until(async () => { const s = await snapshot(server, id); return inFlightText(s) === head && s; });
     await page.evaluate(s => window.harness.connect(s.ref, s.cursor), cut); await writeFile(middleGate, "");
     await page.waitForFunction(() => window.harness.events.some(m => m.event?.assistantMessageEvent?.type === "text_delta"), undefined, { timeout: 10_000 });
     await page.evaluate(() => window.harness.disconnect()); await context.setOffline(true); const cursor = await page.evaluate(() => window.harness.cursor);
     await writeFile(tailGate, "");
-    await until(async () => (await snapshot(server, token, id)).cursor.seq > cursor.seq + 5);
+    await until(async () => (await snapshot(server, id)).cursor.seq > cursor.seq + 5);
     await context.setOffline(false); await page.evaluate(({ref, cursor}) => window.harness.connect(ref, cursor), { ref: cut.ref, cursor });
     await page.waitForFunction(() => window.harness.events.some(m => m.event?.type === "pane_entries" && m.event.entries.some(e => e.message?.role === "assistant")), undefined, { timeout: 10_000 });
     const events = await page.evaluate(() => window.harness.events); const rendered = projection(cut, events);
-    const final = await snapshot(server, token, id); assert.deepEqual(rendered.entries, (await readSession(final.sessionFile)).entries); assert.equal(rendered.text, reply);
+    const final = await snapshot(server, id); assert.deepEqual(rendered.entries, (await readSession(final.sessionFile)).entries); assert.equal(rendered.text, reply);
     assert.equal(new Set(events.map(m => m.cursor.seq)).size, events.length); t.diagnostic("Chrome 实际执行：" + browser.version());
   } finally { await browser?.close(); await server?.close(); await f.cleanup(); }
 });

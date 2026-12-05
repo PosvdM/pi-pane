@@ -4,6 +4,6 @@
   "type": "module",
   "piPane": {
     "entry": "./plugin.mjs",
-    "paneProtocol": [1, 1]
+    "paneProtocol": [1, 2]
   }
 }

@@ -11,7 +11,7 @@ import {
   assessPi, isTestedPiVersion, loadTestedPiVersions, parseTestedPiVersions, piRulesWarning, piVersionBanner, piVersionWarning, unsupportedPiMessage,
   verifyPiRules, versionLine, withRules,
 } from "../packages/server/dist/pi-version.js";
-import { pair } from "./fixtures/client.mjs";
+import {  } from "./fixtures/client.mjs";
 import { connect } from "./fixtures/ws-client.mjs";
 import { piFixture, providerPath, containment, testedAs, until } from "./fixtures/helpers.mjs";
 
@@ -219,7 +219,7 @@ test("服务端遇到未测过且无法核对规则的 pi：照常启动，横�
   assert.equal(server.piStatus.rules.ok, false);
   assert.equal(server.piStatus.rules.reason, "unverifiable");
   assert.match(piVersionWarning(server.piStatus), new RegExp(`^警告：pi 9\\.0\\.0 未测过（已测过：.*），照常运行。${SENTENCE}（无法核对：`));
-  const client = await connect(server, await pair(server));
+  const client = await connect(server);
   t.after(() => client.close());
   const [hello] = client.messages;
   assert.equal(hello.type, "banners");
@@ -231,18 +231,18 @@ test("服务端遇到未测过且无法核对规则的 pi：照常启动，横�
   assert.throws(() => readFileSync(path.join(dir, "home", "banners.json")), { code: "ENOENT" });
 });
 
-test("服务端：规则核对在后台进行，不推迟启动；核对结束后横幅更新帧推给已登录的客户端", async t => {
+test("服务端：规则核对在后台进行，不推迟启动；核对结束后横幅更新帧推给已连接的客户端", async t => {
   const dir = scratch(t, "pane-pi-bg-");
   let release; let calls = 0;
   const gate = new Promise(resolve => { release = resolve; });
   const server = await PaneServer.start({ home: path.join(dir, "home"), agentDir: path.join(dir, "agent"), piPath: fakePi(dir, "9.0.0"), port: 0,
     piRulesCheck: () => { calls++; return gate; } });
   t.after(() => server.close());
-  // 核对一直没结束，start() 照常返回，服务可以配对和登录。
+  // 核对一直没结束，start() 照常返回，服务可以接受连接。
   assert.equal(calls, 1);
   assert.equal(server.piStatus.tested, false);
   assert.equal(server.piStatus.rules, undefined);
-  const client = await connect(server, await pair(server));
+  const client = await connect(server);
   t.after(() => client.close());
   const [hello] = client.messages;
   assert.equal(hello.type, "banners");
@@ -270,7 +270,7 @@ test("服务端：规则核对抛错时横幅显示无法核对，服务照常�
   t.after(() => server.close());
   const status = await server.piRulesChecked;
   assert.deepEqual(status.rules, { ok: false, reason: "unverifiable", details: ["加载失败"] });
-  const client = await connect(server, await pair(server));
+  const client = await connect(server);
   t.after(() => client.close());
   const banner = client.messages[0].banners.find(b => b.source === "pane");
   assert.equal(banner.title, `pi 9.0.0 未测过，${SENTENCE}`);

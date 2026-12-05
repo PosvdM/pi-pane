@@ -2,11 +2,11 @@
 
 > 状态：设计草案，P0 后冻结。
 
-pi-pane 的插件运行在服务端，通过通用接口向界面提供会话树节点、会话视图、面板、动作、表单、通知和横幅，并可以请求浏览器做用户在场确认。pi-pane 本身不认识插件的业务（如子代理、会议）。
+pi-pane 的插件运行在服务端，通过通用接口向界面提供会话树节点、会话视图、面板、动作、表单、通知和横幅。pi-pane 本身不认识插件的业务（如子代理、会议）。
 
 **本文是 pane 协议的权威定义**，供所有插件使用：数据类型、字段规则、渲染规则、同步规则和版本号都以本文为准。`packages/plugin-api`（`@pi-pane/plugin-api`）按本文导出 TypeScript 类型。插件（包括 pi-agora 的 pane 插件）引用本文，不另行定义这些类型。
 
-当前协议版本：**pane 协议 v1**。
+当前协议版本：**pane 协议 v2**。pi-pane 同时支持 v1，见“版本”。
 
 ## 插件的加载
 
@@ -101,7 +101,6 @@ export interface PaneHostContext {
   clearBanner(id: string): void;
   listBanners(): PaneBanner[];               // 本插件当前的横幅
   mainSessions: MainSessionsApi;
-  userPresence: UserPresenceApi;
 }
 
 export interface MainSessionsApi {
@@ -136,91 +135,22 @@ export interface MainSessionInfo {
 
 ```ts
 // 草案，P0 后冻结
-/** 由 pi-pane 服务端填写，插件不能伪造；用于审计和把确认请求路由回发起的标签页 */
+/** 由 pi-pane 服务端填写，用于审计。pi-pane 只核对 connectionId 是否为在线的浏览器连接，不能据此确定实际发起请求的标签页 */
 export interface RequestOrigin {
   client: "browser";
-  connectionId: string;  // 发起请求的浏览器标签页连接
-  deviceId?: string;     // 该标签页登录时报告的设备密钥 id；只用于显示和路由，不是身份证明
+  connectionId: string;  // 请求声明的浏览器连接，收到请求时在线
   receivedAt: string;
 }
 ```
 
-pi-pane 的 HTTP 接口只接受已登录浏览器的请求（见 [architecture.md](architecture.md#鉴权)），所以带 `RequestOrigin` 的调用都来自浏览器。`deviceId` 不经验证，需要证明“是用户本人在浏览器里操作”时用 `userPresence.confirm`。
+`connectionId` 必须是当前在线的浏览器 WebSocket 连接，否则 pi-pane 拒绝该请求。pi-pane 只核对请求体中的 `connectionId` 是否在线，不把 HTTP 请求与这条连接或标签页绑定；HTTP 接口不要求凭证，本机任何进程都能调用（见 [architecture.md](architecture.md#鉴权)）。所以 `RequestOrigin` 只是请求声明的连接，不能证明请求来自该标签页，也不能证明是用户本人在操作。
 
 pi-pane 不检查请求对端进程（PID），`RequestOrigin` 里没有这类字段。
-
-## 用户在场确认
-
-`userPresence` 是通用能力：插件交给浏览器一段数据，浏览器弹出确认框，用户点击确认后用本浏览器的设备密钥签名。pi-pane 不理解被签名数据的含义，签名由插件的后台服务验证。例如 pi-agora 用它确认答复提问、会议决定、追加预算、批准新设备等用户级操作，挑战内容和设备的 TOFU/批准由 agora 定义（见 pi-agora 仓库的文档）。
-
-```ts
-// 草案，P0 后冻结
-export interface UserPresenceApi {
-  devices(): PresenceDevice[];                       // 当前已登录的浏览器设备
-  onDevicesChange(listener: () => void): () => void;
-  confirm(req: UserPresenceRequest): Promise<UserPresenceProof>;
-}
-
-export interface UserPresenceRequest {
-  title: string;
-  summary: string;              // Markdown，说明用户在确认什么
-  payload: unknown;             // 要签名的 JSON 值，由插件定义
-  origin?: RequestOrigin;       // 有值时优先在发起请求的标签页弹出
-  timeoutMs?: number;           // 默认 120000，最长 600000
-}
-
-export interface UserPresenceProof {
-  deviceId: string;
-  publicKey: string;            // SPKI，base64url
-  alg: "ECDSA-P256-SHA256";
-  signature: string;            // base64url
-}
-
-export interface PresenceDevice {
-  deviceId: string;
-  publicKey: string;            // SPKI，base64url
-  alg: "ECDSA-P256-SHA256";
-  label: string;                // 用户在设置页起的名字，如“办公室 Chrome”
-  connected: boolean;
-}
-
-/** confirm 失败时 reject 的错误 */
-export interface UserPresenceError extends Error {
-  code: "rejected" | "timeout" | "noDevice" | "unsupported";
-}
-```
-
-### 签名格式
-
-- 算法：ECDSA P-256 + SHA-256（WebCrypto `{ name: "ECDSA", namedCurve: "P-256" }`，签名时 `hash: "SHA-256"`）。
-- 签名对象：UTF-8 编码的规范 JSON `{ "domain": "pi-pane/user-presence/v1", "payload": <payload> }`。规范 JSON 按 RFC 8785（JCS）：键按 UTF-16 码元排序、无多余空白、数字按 JCS 规则输出。`payload` 必须是可 JSON 表示的值（不含 `undefined`、`NaN`、`Infinity`）。
-- `signature` 是 WebCrypto 输出的 IEEE P1363 格式（r‖s，64 字节）再做 base64url。在 Node.js 里验签要指定 `dsaEncoding: "ieee-p1363"`。
-- `publicKey` 是 SPKI DER 的 base64url；`deviceId` 是 `publicKey` 对应 SPKI 字节的 SHA-256 的 base64url。验证方应以自己记录的公钥为准，不依赖这个推导关系。
-- `domain` 固定，防止同一把设备密钥的签名被挪作他用。
-
-### 确认流程
-
-1. 插件调用 `confirm`。没有已登录的浏览器连接时，立即以 `noDevice` 失败。
-2. 带 `origin` 且该标签页仍连接时，只在该标签页弹出；否则在所有已登录的标签页弹出，第一个确认的生效，其余关闭。
-3. 确认框显示 `title`、`summary`、发起的插件名，以及可展开的 `payload` 原文。用户点“确认”后浏览器签名并返回；点“拒绝”以 `rejected` 失败；超时以 `timeout` 失败；浏览器不支持 WebCrypto ECDSA 或 IndexedDB 时以 `unsupported` 失败。
-4. 确认框不会自动确认，也不能由插件或服务端代为点击。
-5. 服务端向相关标签页发送 `{ type: "presenceClosed", id, reason }` 关闭同一确认框；`reason` 为 `confirmed`、`cancelled` 或 `timeout`。首个确认、拒绝、插件停用和超时均会结束该次确认；迟到的回应不能替换结果。这是 M3 的 pane v1 兼容扩展。
-
-### 设备密钥
-
-设备密钥由 pi-pane 前端管理：
-
-- 浏览器第一次登录 pi-pane 时用 WebCrypto 生成 ECDSA P-256 密钥对，私钥 `extractable: false`，存入 IndexedDB。页面脚本只能用它签名，读不出私钥。
-- 设置页显示本设备的 `deviceId`（缩写）、名称，可以改名；“重置设备密钥”删除旧密钥并生成新的，插件后台服务会把它当作新设备。
-- IndexedDB 按源隔离。pi-pane 只在规范源 `http://127.0.0.1:<port>` 上提供服务（见 [architecture.md](architecture.md#鉴权)），端口改变、换浏览器、清除浏览器数据都等于一台新设备，要按插件后台服务的配对流程重新批准。
-- 密钥只用于 `userPresence`，不用于登录 pi-pane。
-
-剩余风险见 [architecture.md](architecture.md#剩余风险)。
 
 ## 公共类型
 
 ```ts
-// pane 协议 v1，草案，P0 后冻结
+// pane 协议，草案，P0 后冻结
 export interface SessionRef { source: string; id: string }   // 主会话：{ source: "pane", id: <piSessionId> }
 
 export type NodeStatus =
@@ -243,7 +173,7 @@ export interface StreamCursor {
 ### TreeNode
 
 ```ts
-// pane 协议 v1，草案，P0 后冻结
+// pane 协议，草案，P0 后冻结
 export interface TreeNode {
   id: string;                  // 全局唯一，约定以来源为前缀，如 "agora:session:as_c21e"
   source: string;              // 提供该节点的插件 id；pi-pane 自己的节点为 "pane"
@@ -302,7 +232,7 @@ export interface TreeNode {
 - 插件不能为其他来源的节点填写 `childCount` 和 `hasChildren`（例如 pi-pane 的主会话节点），因此在快照的 `foreignChildCounts` 中报告：键为其他来源的父节点 id，值为该插件挂在它下面的子节点总数，没有子节点的父节点不列出。pi-pane 把各来源的数目相加，决定主会话是否显示展开箭头和“历史（N）”，展开时对报告了数目的来源调用 `tree.children(parentId, page)`。数目以最近一次快照为准，订阅推来的新节点照常显示，总数在下一次快照（含 `reset` 之后的快照）时更新。不提供该字段的插件，其挂在其他来源节点下的冷节点只能在变为热节点后显示。
 
 ```ts
-// pane 协议 v1，草案，P0 后冻结
+// pane 协议，草案，P0 后冻结
 export interface TreeSnapshotRequest {
   openNodeIds: string[];
   recentSince: string;         // 默认 7 天前
@@ -332,7 +262,7 @@ export type TreeChildrenPage =
 ### 同步
 
 ```ts
-// pane 协议 v1，草案，P0 后冻结
+// pane 协议，草案，P0 后冻结
 export type TreeChange =
   | { type: "upsert"; revision: number; node: TreeNode }
   | { type: "remove"; revision: number; id: string }      // tombstone
@@ -378,7 +308,7 @@ pi 的会话文件是一棵只追加的条目树（依据：pi `docs/session-for
 ### SessionSnapshot
 
 ```ts
-// pane 协议 v1，草案，P0 后冻结
+// pane 协议，草案，P0 后冻结
 export interface SessionSnapshot {
   ref: SessionRef;
   cursor: StreamCursor;           // 快照对应的切点
@@ -439,7 +369,7 @@ export interface UnfinishedPartial { runId: string; at: string; blocks: InFlight
 ### 事件流
 
 ```ts
-// pane 协议 v1，草案，P0 后冻结
+// pane 协议，草案，P0 后冻结
 export interface SessionStreamEvent {
   ref: SessionRef;
   cursor: StreamCursor;
@@ -490,7 +420,7 @@ pi-pane 对自己托管的主会话也产生同样形状的快照和事件。
 ### 向会话发消息与停止
 
 ```ts
-// pane 协议 v1，草案，P0 后冻结
+// pane 协议，草案，P0 后冻结
 export interface SessionInput {
   text: string;
   images?: { mimeType: string; data: string }[];   // base64，按出现顺序
@@ -516,7 +446,7 @@ export type AbortResult =
 TypeScript 签名中 `req` 的完整形状：
 
 ```ts
-// pane 协议 v1，草案，P0 后冻结
+// pane 协议，草案，P0 后冻结
 export interface SessionSendRequest { idempotencyKey: string; origin: RequestOrigin; expectedRevision?: number }
 export interface SessionAbortRequest { clearQueue: boolean; origin: RequestOrigin; expectedRevision?: number }
 ```
@@ -529,7 +459,7 @@ export interface SessionAbortRequest { clearQueue: boolean; origin: RequestOrigi
 扩展用 `pi.sendMessage()` 写入的 `custom` 消息（依据：pi `docs/message-types.md` 的 CustomMessage）按 `customType` 渲染：
 
 ```ts
-// pane 协议 v1，草案，P0 后冻结
+// pane 协议，草案，P0 后冻结
 export interface CustomMessageRenderer {
   customType: string;              // 完全匹配，约定以插件 id 为前缀，如 "agora:notice"
   label: string;                   // 卡片标题
@@ -551,7 +481,7 @@ export interface CustomMessageRenderer {
 ## 面板
 
 ```ts
-// pane 协议 v1，草案，P0 后冻结
+// pane 协议，草案，P0 后冻结
 export interface PanelSpec {
   id: string;                          // 建议以插件 id 为前缀，如 "agora.board"
   source: string;
@@ -631,7 +561,7 @@ export interface StepItem {            // 有先后顺序的阶段，如会议�
 ## 动作
 
 ```ts
-// pane 协议 v1，草案，P0 后冻结
+// pane 协议，草案，P0 后冻结
 export interface ActionSpec {
   id: string;                    // 建议以插件 id 为前缀，如 "agora.task.stop"
   source: string;
@@ -675,14 +605,14 @@ export type ActionResult =
 
 - 每次点击生成一个 `idempotencyKey`（随机，至少 128 位），同一次点击的重试和查询使用同一个 key。
 - `invoke` 超时时，pi-pane 显示“结果未知”和“查询结果”按钮；“查询结果”用同一个 key 和同样的内容再调用一次 `invoke`，得到这次操作的当前状态。
-- 超时不代表失败，也不代表用户拒绝：插件和它的后台服务可能仍在处理（例如等待用户在另一个标签页做 `userPresence` 确认），之后可能成功。pi-pane 不把超时显示为失败。
+- 超时不代表失败，也不代表用户拒绝：插件和它的后台服务可能仍在处理，之后可能成功。pi-pane 不把超时显示为失败。
 - 结果为 `needsInput` 时，pi-pane 弹出 `followUpForm`，提交时再次调用 `invoke`：`actionId` 和 `target` 不变，`input` 为新答案，`idempotencyKey = <原 key>/<n>`（n 从 1 递增，沿用原 key 作前缀），`formId`、`formRevision` 取自该表单。
 显示位置：`scope` 含 `node` 的显示在节点右键菜单和会话视图顶部（节点 `capabilities` 中列出时）；含 `panelRow` 的显示在面板行上（行 `actions` 中列出时）；含 `global` 的显示在侧栏的“＋”菜单里。
 
 ## 表单
 
 ```ts
-// pane 协议 v1，草案，P0 后冻结
+// pane 协议，草案，P0 后冻结
 export interface FormSpec {
   id: string;
   source: string;
@@ -743,7 +673,7 @@ export interface FormSubmission {
 
 export type FormSubmitResult =
   | { status: "accepted"; message?: string }
-  | { status: "pending"; message?: string }          // 已受理、仍在处理（如等待用户在场确认）
+  | { status: "pending"; message?: string }          // 已受理、仍在处理（如等待后台服务）
   | { status: "alreadyHandled"; message?: string }   // 已在别处处理
   | { status: "stale"; form: FormSpec }               // 表单已更新，请按新版本重填
   | { status: "failed"; message: string }
@@ -754,7 +684,7 @@ export type FormRemovedReason = "handled" | "cancelled" | "expired" | "withdrawn
 
 ### 持久表单
 
-持久表单是插件交给用户、在用户处理之前一直存在的表单，例如转给用户的提问、会议决策请求、待批准的设备、命令行发起的待确认操作。
+持久表单是插件交给用户、在用户处理之前一直存在的表单，例如转给用户的提问、会议决策请求、命令行发起的待确认操作。
 
 - **待处理区**：侧栏只有一个“待处理”区，列出所有插件的持久表单，按插件分组，标题带总数角标。插件不另做“待处理”面板。
 - **排序**：组内按 `(createdAt 升序, id 升序)` 排列，这是一个稳定的全序。`forms.pending()` 按同一顺序返回；待处理区不按到达顺序排列，`formAdded` 推来的新表单按 `createdAt`、`id` 插入对应位置，同一 `id` 的更新保持原位置。
@@ -765,9 +695,8 @@ export type FormRemovedReason = "handled" | "cancelled" | "expired" | "withdrawn
 - **取消（cancel）**：表单带 `cancel` 时显示该按钮，点击后提交 `{ status: "cancelled" }`，这是一个业务结果（如拒绝请求），插件不得当作同意。
 - **过期**：由插件（或它的后台服务）统一裁定，到期后调用 `ctx.formRemoved(id, "expired")`。pi-pane 不因为 `expiresAt` 到了就自行移除或提交。
 - **并发提交**：同一表单可能在两个标签页、两台设备上同时提交（不同的 `idempotencyKey`）。插件按 `formId` + `revision` 只接受第一个，其余返回 `alreadyHandled`（pi-pane 显示“已处理”并关闭）；`revision` 落后时返回 `stale` 和新表单。同一个 key 的重试按“幂等规则”返回当前状态。
-- **等待确认**：`submit` 返回 `pending` 时（如插件在等 `userPresence` 确认或后台处理），表单保持“处理中”，直到插件调用 `formRemoved` 或用同一 key 查询得到最终结果。确认超时不等于拒绝。
+- **等待确认**：`submit` 返回 `pending` 时（如插件在等后台处理），表单保持“处理中”，直到插件调用 `formRemoved` 或用同一 key 查询得到最终结果。确认超时不等于拒绝。
 - **移除**：插件在表单被处理、取消、过期或撤回后调用 `ctx.formRemoved()`，所有标签页关闭该表单。浏览器以 `(source, formId)` 作为表单标识，不能只按 `formId` 查找。服务端的移除帧为 `{ type: "formRemoved", source, formId, reason }`；`source` 是 M3 的 pane v1 兼容扩展，不改变插件的 `ctx.formRemoved(formId, reason)` 签名。提交路由也带来源，其他插件的同名表单不受影响。
-- **需要用户在场确认的提交**：插件可以在 `forms.submit()` 里用调用方的 `origin` 调 `ctx.userPresence.confirm()`，确认框出现在提交的那个标签页。
 
 ### 动作附带的表单
 
@@ -795,7 +724,7 @@ pi 原生扩展 UI 在 RPC 模式下只有 select、confirm、input、editor 四
 ## 通知
 
 ```ts
-// pane 协议 v1，草案，P0 后冻结
+// pane 协议，草案，P0 后冻结
 export interface PaneNotification {
   id: string;                    // 去重用，同 id 只显示一次
   source: string;
@@ -812,10 +741,10 @@ export interface PaneNotification {
 
 ## 横幅
 
-横幅用于插件需要持续提示、用户不能忽略的状态，例如 pi-agora 的“设备记录已被重置”“用户确认保护已关闭”。
+横幅用于插件需要持续提示、用户不能忽略的状态，例如 pi-agora 的“agora 后台服务不在线”。
 
 ```ts
-// pane 协议 v1，草案，P0 后冻结
+// pane 协议，草案，P0 后冻结
 export interface PaneBanner {
   id: string;                    // 在该插件内唯一；不同插件的同名 id 互不影响
   level: "info" | "warning" | "error";
@@ -832,11 +761,11 @@ export interface BannerState extends PaneBanner {
 }
 ```
 
-- **显示**：所有已登录标签页的页面顶部常驻，多条时按 `level`（error 在前）、再按设置时间排列。超过 3 条时默认只显示排在前面的 2 条插件横幅和“另有 N 条横幅”，点击后显示全部；pi-pane 自己的横幅（`source` 为 `pane`）始终显示，不占这 2 条的名额，也不计入 N，显示顺序不变。用户不能关闭横幅，只能在紧凑（只显示 `title`）和展开（显示 `body` 和动作按钮）之间切换；切换只影响本标签页。
-- **属于服务端状态**：横幅保存在 pi-pane 服务端，新标签页登录后和 WebSocket 重连后自动收到当前全部横幅（见 [architecture.md](architecture.md#websocket)）。
+- **显示**：所有标签页的页面顶部常驻，多条时按 `level`（error 在前）、再按设置时间排列。超过 3 条时默认只显示排在前面的 2 条插件横幅和“另有 N 条横幅”，点击后显示全部；pi-pane 自己的横幅（`source` 为 `pane`）始终显示，不占这 2 条的名额，也不计入 N，显示顺序不变。用户不能关闭横幅，只能在紧凑（只显示 `title`）和展开（显示 `body` 和动作按钮）之间切换；切换只影响本标签页。
+- **属于服务端状态**：横幅保存在 pi-pane 服务端，新标签页打开后和 WebSocket 重连后自动收到当前全部横幅（见 [architecture.md](architecture.md#websocket)）。
 - **设置与清除**：`setBanner` 对同一 id 整条替换。只有设置它的插件能用 `clearBanner(id)` 清除；浏览器、其他插件和 pi-pane 自己都不能清除 persistent 横幅，唯一的例外见下文“来源插件已从配置中移除”。插件可以用 `ctx.listBanners()` 取得自己当前的横幅（含上次运行留下的 persistent 横幅），在 `activate` 时按自己的状态逐条确认、更新或清除。
 - **persistent 横幅**：pi-pane 写入数据目录的 `banners.json`（写临时文件后原子替换），pi-pane 重启后恢复。来源插件没有加载、初始化失败、被停用或卸载时，persistent 横幅保留，`sourceUnavailable` 为 true，浏览器在横幅上附加提示“来源插件不可用，无法确认当前状态”，动作按钮不可用。来源插件重新启用后 `sourceUnavailable` 变回 false，横幅是否保留由插件决定。
-- **来源插件已从配置中移除**：`config.json` 的 `plugins` 里已没有该插件时，它留下的 persistent 横幅不会再有人清除。设置页列出这些横幅，已登录的浏览器可以手动移除：需要二次确认，服务端把移除的横幅内容、时间和发起的标签页写入日志。插件仍在配置里、只是停用或加载失败时，不允许手动移除。
+- **来源插件已从配置中移除**：`config.json` 的 `plugins` 里已没有该插件时，它留下的 persistent 横幅不会再有人清除。设置页列出这些横幅，用户可以手动移除：需要二次确认，服务端把移除的横幅内容、时间和发起的标签页写入日志。插件仍在配置里、只是停用或加载失败时，不允许手动移除。
 - **非 persistent 横幅**：只在服务端内存里。pi-pane 重启后消失；来源插件停用或卸载时随之移除。
 - **动作**：`actions` 复用“动作”一节的 `ActionSpec` 和 `actions.invoke`，点击流程、确认、表单和幂等规则相同。动作执行成功不会自动移除横幅，由插件在状态恢复后自己调用 `clearBanner`。
 - pi-pane 自己也用横幅显示需要持续提示的状态，`source` 为 `pane`（插件 id 的保留名），例如 pi 版本未测过的提示（见 [architecture.md](architecture.md#pi-版本与定位)）。这类横幅不持久化，没有动作，插件不能设置或清除；横幅多时也不被折叠，见上文“显示”。
@@ -871,11 +800,16 @@ export interface BannerState extends PaneBanner {
 
 pane 协议的版本由 pi-pane 定义和维护：
 
-- 版本范围必须是长度恰好为 2 的数组，两个端点均为正的安全整数，且下界不大于上界；畸形范围直接拒绝。WebSocket 首帧使用实际协商结果。
-- pi-pane 声明自己支持的范围（当前 `[1, 1]`），插件在 `package.json` 和 `PanePlugin.paneProtocol` 里声明自己的范围；取交集中的最大值作为协商结果，通过 `ctx.paneProtocol` 告诉插件。没有交集时拒绝加载。
+- 版本范围必须是长度恰好为 2 的数组，两个端点均为正的安全整数，且下界不大于上界；畸形范围直接拒绝。
+- pi-pane 声明自己支持的范围（当前 `[1, 2]`，即 `@pi-pane/plugin-api` 导出的 `PANE_PROTOCOL_RANGE`），插件在 `package.json` 和 `PanePlugin.paneProtocol` 里声明自己的范围；取交集中的最大值作为协商结果，通过 `ctx.paneProtocol` 告诉插件。没有交集时拒绝加载。
 - 新增可选字段、新增 `capabilities` 值、新增 `PanelContent.type`、新增会话事件类型不升版本；pi-pane 和插件都忽略不认识的字段、能力值和事件。删除字段或改变字段语义才升版本，pi-pane 至少同时支持当前和上一个版本。
-- 改协议先改本文，再改 `@pi-pane/plugin-api`，并在发布说明里写明。
+- 改协议先改本文，再改 `@pi-pane/plugin-api`，并在发布说明里写明。`@pi-pane/plugin-api` 导出的类型以当前版本为准。
+
+各版本的差别：
+
+- **v2**：删除了用户在场确认，`PaneHostContext` 没有 `userPresence`，相关类型和帧都不存在。
+- **v1**：`PaneHostContext` 另有 `userPresence`，仅为兼容保留：`confirm()` 立即以 `code: "unsupported"` 的错误拒绝，`devices()` 返回空列表，`onDevicesChange()` 不会触发，都不弹出任何界面。v1 中可选的 `RequestOrigin.deviceId` 始终为空。
 
 ## 与 pi-agora 的集成
 
-pi-agora 提供 `@pi-agora/pane-plugin`，实现上述接口：子代理、会议、参会者、书记、board 在树中的位置，会议进度（`steps` 面板），提问、会议决策、待批准设备和命令行待确认操作（持久表单，进入 pi-pane 的待处理区），返工、停止、答复、召集会议等动作，用户级操作的 `userPresence` 确认，以及 agora 后台服务不在线时的存档读取。agora 的数据如何映射到本协议、agora 后台服务的 HTTP API，见 pi-agora 仓库的 `docs/integration.md`。pi-pane 不依赖 pi-agora。
+pi-agora 提供 `@pi-agora/pane-plugin`，实现上述接口：子代理、会议、参会者、书记、board 在树中的位置，会议进度（`steps` 面板），提问、会议决策和命令行待确认操作（持久表单，进入 pi-pane 的待处理区），返工、停止、答复、召集会议等动作，以及 agora 后台服务不在线时的存档读取。agora 的数据如何映射到本协议、agora 后台服务的 HTTP API，见 pi-agora 仓库的 `docs/integration.md`。pi-pane 不依赖 pi-agora。

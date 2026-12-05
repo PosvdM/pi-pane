@@ -1,5 +1,5 @@
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import type { Duplex } from "node:stream";
 import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
@@ -7,8 +7,8 @@ import { fileURLToPath } from "node:url";
 import { WebSocket, WebSocketServer } from "ws";
 import busboy from "busboy";
 import { acquireInstanceLock, ensurePrivateDir, locatePi, type HeldLock, type PiInstall, type PiRulesCheck } from "pi-hostkit";
-import { negotiateProtocol, type StreamCursor } from "@pi-pane/plugin-api";
-import { AuthStore, checkOrigin } from "./auth.js";
+import { PANE_PROTOCOL, type StreamCursor } from "@pi-pane/plugin-api";
+import { checkRequestSource } from "./origin.js";
 import { AssetStore, MAX_IMAGE_BYTES } from "./assets.js";
 import { BridgeBroker } from "./bridge.js";
 import { assert, PaneError } from "./errors.js";
@@ -34,7 +34,7 @@ export interface PaneServerOptions extends Partial<Omit<SessionManagerOptions, "
   piRulesCheck?: (install: PiInstall) => Promise<PiRulesCheck>;
 }
 interface Client {
-  ws: WebSocket; id: string; credential?: string; state: "pending" | "authed" | "closed";
+  ws: WebSocket; id: string; state: "open" | "closed";
   subscriptions: Map<string, () => void>; pending: any[]; pendingBytes: number; needsResync: Map<string, any>;
 }
 async function jsonBody(req: IncomingMessage, limit = 2 * 1024 * 1024): Promise<any> {
@@ -46,6 +46,7 @@ async function jsonBody(req: IncomingMessage, limit = 2 * 1024 * 1024): Promise<
 }
 function subscriptionKey(kind: string, source: string, id = ""): string { return JSON.stringify([kind, source, id]); }
 function sendJson(res: ServerResponse, status: number, value: unknown): void { res.writeHead(status, { "Content-Type": "application/json; charset=utf-8" }); res.end(JSON.stringify(value)); }
+/** pane-bridge 回连通道的令牌；浏览器的请求不带凭证。 */
 function bearer(req: IncomingMessage): string { return req.headers.authorization?.match(/^Bearer ([A-Za-z0-9_-]+)$/)?.[1] ?? ""; }
 function rejectUpgrade(socket: Duplex, status: 403 | 503): void {
   if (socket.destroyed) return;
@@ -76,7 +77,9 @@ async function upload(req: IncomingMessage): Promise<{ image: Buffer; mimeType: 
   });
 }
 export class PaneServer {
-  readonly auth = new AuthStore(); readonly broker = new BridgeBroker(); readonly assets: AssetStore;
+  /** 每次启动生成，作为 writer 锁记录里的宿主身份（pi-hostkit），并由 GET /api/instance 返回。 */
+  readonly instanceId = randomBytes(16).toString("base64url");
+  readonly broker = new BridgeBroker(); readonly assets: AssetStore;
   readonly sessions: Sessions; readonly trust: TrustDecisions; readonly http: http.Server; readonly plugins: PluginHost; readonly mainTree: MainTree;
   private readonly wss = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024, perMessageDeflate: false });
   private readonly upgrades = new Set<Duplex>(); private stopping = false;
@@ -89,9 +92,9 @@ export class PaneServer {
   private constructor(private readonly options: PaneServerOptions, private readonly store: PiStore, piStatus: PiVersionStatus) {
     this.piState = piStatus; this.piRulesDone = Promise.resolve(piStatus);
     this.assets = new AssetStore(options.home);
-    this.trust = new TrustDecisions(store, () => [...this.clients].some((c) => c.state === "authed"), (request) => this.broadcast({ type: "project_trust", request }), 55000, (id) => this.broadcast({ type: "project_trust_resolved", id }));
+    this.trust = new TrustDecisions(store, () => [...this.clients].some((c) => c.state === "open"), (request) => this.broadcast({ type: "project_trust", request }), 55000, (id) => this.broadcast({ type: "project_trust_resolved", id }));
     this.sessions = new Sessions(this.assets, store, this.trust, this.broker, {
-      ...options, pi: store.install, instanceId: this.auth.instanceId, bridgeUrl: "", extensionPath: options.extensionPath ?? fileURLToPath(new URL("../../bridge-extension/dist/index.js", import.meta.url)),
+      ...options, pi: store.install, instanceId: this.instanceId, bridgeUrl: "", extensionPath: options.extensionPath ?? fileURLToPath(new URL("../../bridge-extension/dist/index.js", import.meta.url)),
     }, (id, request) => { for (const client of this.clients) if (client.subscriptions.has(subscriptionKey("session", "pane", id))) this.push(client, { type: "ui_request", ref: { source: "pane", id }, request }); },
     (sessionId, id, reason) => { for (const client of this.clients) if (client.subscriptions.has(subscriptionKey("session", "pane", sessionId))) this.push(client, { type: "ui_resolved", ref: { source: "pane", id: sessionId }, id, reason }); });
     this.mainTree = new MainTree({
@@ -107,10 +110,9 @@ export class PaneServer {
       const onError = () => socket.destroy(); socket.on("error", onError);
       this.upgrades.add(socket); socket.once("close", () => this.upgrades.delete(socket));
       if (this.stopping) { rejectUpgrade(socket, 503); return; }
-      if (!checkOrigin(req.headers, this.port) || req.url !== "/ws") { rejectUpgrade(socket, 403); return; }
+      if (!checkRequestSource(req.headers, this.port) || req.url !== "/ws") { rejectUpgrade(socket, 403); return; }
       this.wss.handleUpgrade(req, socket, head, (ws) => { this.upgrades.delete(socket); socket.off("error", onError); this.connection(ws); });
     });
-    this.auth.onRevoke((credential) => { for (const client of this.clients) if (client.credential === credential) this.closeClient(client, 4403, "凭证已失效"); });
   }
   static async start(options: PaneServerOptions): Promise<PaneServer> {
     const port = options.port === undefined ? 4319 : options.port;
@@ -131,7 +133,7 @@ export class PaneServer {
       await server.sessions.recover();
       if (options.plugins?.length) await server.sessions.refreshCatalog();
       await server.plugins.start();
-      // 未测过的提示放进横幅，沿用登录和重连时的 banners 帧；不持久化，每次启动按当时的 pi 重新判断。
+      // 未测过的提示放进横幅，沿用连接和重连时的 banners 帧；不持久化，每次启动按当时的 pi 重新判断。
       // 横幅在插件宿主载入持久横幅之后设置，先写明正在核对，核对结束后替换。
       server.showPiStatus();
       if (rules) server.piRulesDone = rules.then((result) => server.applyPiRules(result));
@@ -142,7 +144,7 @@ export class PaneServer {
       // 仍被服务端暂存的清出草稿引用的附件不清理；读不出引用时放弃本次附件清理。清理故障不影响会话，下次重试。
       const sweepAssets = () => { void server.sessions.inflight.run("assets.sweep", async () => { server.assets.sweep(await server.sessions.outbox.assets()); }).catch(() => {}); };
       sweepDrafts();
-      server.sweep = setInterval(() => { server.auth.sweep(); sweepDrafts(); void server.sessions.inflight.run("exports.sweep", () => server.sessions.exports.sweep()).catch(() => {}); sweepAssets(); }, 60000); server.sweep.unref();
+      server.sweep = setInterval(() => { sweepDrafts(); void server.sessions.inflight.run("exports.sweep", () => server.sessions.exports.sweep()).catch(() => {}); sweepAssets(); }, 60000); server.sweep.unref();
       return server;
     } catch (error) { await server.close().catch(() => {}); throw error; }
   }
@@ -166,15 +168,14 @@ export class PaneServer {
   private error(res: ServerResponse, error: any): void {
     if (res.writableEnded) return;
     if (res.headersSent) { res.destroy(); return; }
-    sendJson(res, Number.isInteger(error.status) ? error.status : 500, { error: error.code ?? "internalError", message: error.status ? error.message : "服务端处理失败", instanceId: this.auth.instanceId });
+    sendJson(res, Number.isInteger(error.status) ? error.status : 500, { error: error.code ?? "internalError", message: error.status ? error.message : "服务端处理失败" });
   }
   private assertAccepting(): void { assert(!this.stopping, "serverStopping", "服务端正在关闭", 503); }
   private async request(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    this.headers(res); assert(checkOrigin(req.headers, this.port), "badOrigin", "只允许规范的本机来源", 403);
+    this.headers(res); assert(checkRequestSource(req.headers, this.port), "badOrigin", "只允许规范的本机来源", 403);
     const url = new URL(req.url ?? "/", this.origin); const pathname = url.pathname;
-    if (req.method === "GET" && pathname === "/api/instance") { sendJson(res, 200, { instanceId: this.auth.instanceId, paneProtocol: 1 }); return; }
+    if (req.method === "GET" && pathname === "/api/instance") { sendJson(res, 200, { instanceId: this.instanceId, paneProtocol: PANE_PROTOCOL }); return; }
     this.assertAccepting();
-    if (req.method === "POST" && pathname === "/api/auth/pair") { const body = await jsonBody(req, 4096); this.assertAccepting(); sendJson(res, 200, this.auth.pair(body.code)); return; }
     if (req.method === "POST" && pathname.startsWith("/bridge/")) {
       const body = await jsonBody(req, 65536); this.assertAccepting();
       if (pathname === "/bridge/launch") sendJson(res, 200, this.broker.launch(body.ticket));
@@ -183,14 +184,10 @@ export class PaneServer {
       return;
     }
     if (pathname.startsWith("/api/")) {
-      const credential = bearer(req); assert(this.auth.useCredential(credential), "unauthorized", "请重新配对", 401);
-      if (req.method === "POST" && pathname === "/api/ws-ticket") { sendJson(res, 200, { ticket: this.auth.issueTicket(credential) }); return; }
-      if (req.method === "POST" && pathname === "/api/auth/logout") { this.auth.revoke(credential); sendJson(res, 200, { status: "done" }); return; }
-      if (req.method === "POST" && pathname === "/api/auth/code") { sendJson(res, 200, { code: this.auth.issuePairCode() }); return; }
       if (req.method === "POST" && pathname === "/api/tree/snapshot") { const body = await jsonBody(req); this.assertAccepting(); sendJson(res, 200, await this.mainTree.snapshot({ openNodeIds: body.openNodeIds ?? [], recentSince: body.recentSince ?? new Date(Date.now() - 7 * 86400000).toISOString() })); return; }
       if (req.method === "GET" && pathname === "/api/tree/children") { sendJson(res, 200, await this.mainTree.children(url.searchParams.get("parentId") ?? "", { epoch: url.searchParams.get("epoch") ?? "", cursor: url.searchParams.get("cursor") ?? undefined, limit: Number(url.searchParams.get("limit") ?? 50) })); return; }
-      if (pathname === "/api/plugins" || pathname.startsWith("/api/plugins/") || pathname === "/api/forms" || pathname.startsWith("/api/presence/") || pathname.startsWith("/api/banners/")) {
-        const pluginResult = await pluginHttp({ host: this.plugins, request: req, url, credential, body: () => jsonBody(req), assertAccepting: () => this.assertAccepting() });
+      if (pathname === "/api/plugins" || pathname.startsWith("/api/plugins/") || pathname === "/api/forms" || pathname.startsWith("/api/banners/")) {
+        const pluginResult = await pluginHttp({ host: this.plugins, request: req, url, body: () => jsonBody(req), assertAccepting: () => this.assertAccepting() });
         if (pluginResult !== NOT_PLUGIN_ROUTE) { sendJson(res, 200, pluginResult); return; }
         this.assertAccepting();
       }
@@ -271,31 +268,24 @@ export class PaneServer {
   }
   private connection(ws: WebSocket): void {
     if (this.stopping) { ws.on("error", () => {}); ws.terminate(); return; }
-    const client: Client = { ws, id: randomUUID(), state: "pending", subscriptions: new Map(), pending: [], pendingBytes: 0, needsResync: new Map() }; this.clients.add(client);
-    const timeout = setTimeout(() => this.closeClient(client, 4401, "首帧鉴权超时"), 5000); timeout.unref();
+    const client: Client = { ws, id: randomUUID(), state: "open", subscriptions: new Map(), pending: [], pendingBytes: 0, needsResync: new Map() }; this.clients.add(client);
     const flush = setInterval(() => this.flush(client), 25); flush.unref();
     ws.on("error", () => this.closeClient(client, 1011, "连接故障"));
-    ws.on("close", () => { clearTimeout(timeout); clearInterval(flush); this.disposeClient(client); client.state = "closed"; this.clients.delete(client); });
+    ws.on("close", () => { clearInterval(flush); this.disposeClient(client); client.state = "closed"; this.clients.delete(client); });
+    // 连接建立即发 banners（当前横幅、pane 协议版本和 connectionId），随后对齐插件持久表单。
+    this.push(client, { type: "banners", banners: this.plugins.banners.list(), paneProtocol: PANE_PROTOCOL, connectionId: client.id });
+    this.plugins.connect(client.id);
+    void this.plugins.alignForms().then(() => {
+      if (this.stopping || client.state !== "open") return;
+      for (const form of this.plugins.operations.pending()) this.push(client, { type: "form", form });
+      // 浏览器据此结束对齐：不在这批 form 里的表单已在别处处理，关闭仍打开的旧表单弹窗。
+      this.push(client, { type: "formsAligned" });
+    });
     ws.on("message", (raw, binary) => {
       if (this.stopping) { this.closeClient(client, 1001, "服务端停止"); ws.terminate(); return; }
       if (client.state === "closed") return;
       try {
         assert(!binary, "invalidFrame", "只接受 JSON 文本帧"); const message = JSON.parse(raw.toString());
-        if (client.state === "pending") {
-          assert(message.type === "auth" && typeof message.ticket === "string", "invalidFirstFrame", "第一帧必须是 ticket 鉴权");
-          const credential = this.auth.redeemTicket(message.ticket); const paneProtocol = negotiateProtocol(message.paneProtocol === undefined ? [1, 1] : message.paneProtocol);
-          client.credential = credential; client.state = "authed"; clearTimeout(timeout);
-          this.push(client, { type: "banners", banners: this.plugins.banners.list(), paneProtocol, connectionId: client.id });
-          this.plugins.presence.connect(client.id, credential, (message) => this.push(client, message));
-          void this.plugins.alignForms().then(() => {
-            if (this.stopping || client.state !== "authed") return;
-            for (const form of this.plugins.operations.pending()) this.push(client, { type: "form", form });
-            // 浏览器据此结束对齐：不在这批 form 里的表单已在别处处理，关闭仍打开的旧表单弹窗。
-            this.push(client, { type: "formsAligned" });
-          });
-          return;
-        }
-        assert(this.auth.useCredential(client.credential!), "unauthorized", "凭证已失效");
         if (message.type === "subscribe") {
           assert(typeof message.ref?.source === "string" && typeof message.ref.id === "string", "invalidRef", "会话来源无效");
           const key = subscriptionKey("session", message.ref.source, message.ref.id);
@@ -304,7 +294,16 @@ export class PaneServer {
           const ref = { source: message.ref.source, id: message.ref.id };
           // 重新订阅时，待回答的询问只补发给本连接，不广播给已订阅的其他标签页。
           if (ref.source === "pane") {
-            const off = this.sessions.subscribe(ref.id, message.after as StreamCursor, emit, (request) => this.push(client, { type: "ui_request", ref, request }));
+            let off: () => void;
+            try { off = this.sessions.subscribe(ref.id, message.after as StreamCursor, emit, (request) => this.push(client, { type: "ui_request", ref, request })); }
+            catch (error) {
+              if (!(error instanceof PaneError) || error.code !== "sessionMissing") throw error;
+              // 会话不在本实例中（如服务端重启后旧页重发订阅）：只让这个订阅失败，不关闭连接。
+              // 发一条 resync，浏览器重取快照得到 404 后退出该会话。
+              const after = message.after as StreamCursor | undefined;
+              emit({ ref, cursor: { epoch: typeof after?.epoch === "string" ? after.epoch : "", seq: typeof after?.seq === "number" ? after.seq : 0 }, event: { type: "resync" } });
+              return;
+            }
             // 该会话的清出草稿记录增删时通知，浏览器重新读取待取回列表。
             const offDrafts = this.sessions.outbox.onChange((sessionId) => { if (sessionId === ref.id) this.push(client, { type: "drafts_changed", ref }); });
             client.subscriptions.set(key, () => { offDrafts(); off(); });
@@ -320,11 +319,9 @@ export class PaneServer {
           if (message.source === "pane") client.subscriptions.set(key, this.mainTree.subscribe(message.after, emit));
           else this.pluginSubscription(client, message.source, key, () => this.plugins.treeSubscribe(message.source, message.after, emit));
         } else if (message.type === "treeUnsubscribe") { const key = subscriptionKey("tree", message.source); client.subscriptions.get(key)?.(); client.subscriptions.delete(key); }
-        else if (message.type === "device") this.plugins.presence.device(client.id, message.device);
-        else if (message.type === "presenceResponse") this.plugins.presence.respond(client.id, message.id, message.response);
         else if (message.type === "ping") this.push(client, { type: "pong" });
         else throw new PaneError("invalidFrame", "不支持此 WebSocket 消息");
-      } catch { this.closeClient(client, 4401, "鉴权或消息格式无效"); }
+      } catch { this.closeClient(client, 4400, "消息格式无效"); }
     });
   }
   private pluginSubscription(client: Client, source: string, key: string, subscribe: () => () => void): void {
@@ -336,14 +333,14 @@ export class PaneServer {
   }
   private mainTreeRows() { return this.sessions.catalog().map(toMainTreeRow); }
   private disposeClient(client: Client): void {
-    this.plugins.presence.disconnect(client.id);
+    this.plugins.disconnect(client.id);
     for (const off of client.subscriptions.values()) { try { off(); } catch (error) { console.error("浏览器订阅清理失败：", error); } }
     client.subscriptions.clear();
   }
   private closeClient(client: Client, code: number, reason: string): void { if (client.state === "closed") return; client.state = "closed"; this.disposeClient(client); client.pending = []; client.needsResync.clear(); client.ws.close(code, reason); }
   private broadcast(message: unknown): void { for (const client of this.clients) this.push(client, message); }
   private push(client: Client, message: any): void {
-    if (client.state !== "authed" || client.ws.readyState !== WebSocket.OPEN) return;
+    if (client.state !== "open" || client.ws.readyState !== WebSocket.OPEN) return;
     const text = JSON.stringify(message);
     if (!client.pending.length && client.ws.bufferedAmount < 1024 * 1024) { client.ws.send(text); return; }
     if (message.type === "session" && client.needsResync.size) { client.needsResync.set(subscriptionKey("session", message.ref.source, message.ref.id), { ...message, event: { type: "resync" } }); return; }
@@ -360,7 +357,7 @@ export class PaneServer {
     }
   }
   private flush(client: Client): void {
-    if (client.state !== "authed" || client.ws.bufferedAmount >= 1024 * 1024) return;
+    if (client.state !== "open" || client.ws.bufferedAmount >= 1024 * 1024) return;
     for (const item of client.pending.splice(0)) { client.pendingBytes -= Buffer.byteLength(JSON.stringify(item)); client.ws.send(JSON.stringify(item)); }
     for (const item of client.needsResync.values()) client.ws.send(JSON.stringify(item)); client.needsResync.clear();
   }

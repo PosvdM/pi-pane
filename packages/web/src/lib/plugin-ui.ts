@@ -1,15 +1,14 @@
-// 插件交给浏览器的界面状态：持久表单、横幅、通知、用户在场确认、面板变更，以及动作与表单的提交流程（plugin-api.md 对应各节）。
+// 插件交给浏览器的界面状态：持久表单、横幅、通知、面板变更，以及动作与表单的提交流程（plugin-api.md 对应各节）。
 import { api, ApiError, newId } from "./api.ts";
-import { deviceLabel, getOrCreateDevice, PresenceError, resetDevice, signPresence, type DeviceInfo, type PresenceProof } from "./device-key.ts";
 import { addNotificationTo, manualClose, NOTIFY_MS } from "./plugin-state.ts";
 import { Operation, type OpEntry, type OpHost, type OpOptions, type OpState, type OpStep, type OpText } from "./operation.ts";
-import { actionSpec, pluginName } from "./plugins.ts";
+import { actionSpec } from "./plugins.ts";
 import { Store } from "./store.ts";
 import { confirmInApp, toast } from "./ui-state.ts";
 import * as ws from "./ws.ts";
 import type {
   ActionResult, ActionSpec, ActionTarget, BannerState, FormAnswers, FormOutcome, FormSpec, FormSubmitResult, PaneNotification,
-  PanePresenceRequest, PanelUpdate,
+  PanelUpdate,
 } from "./types.ts";
 
 export const formKey = (source: string, id: string) => source + "\u0000" + id;
@@ -24,8 +23,6 @@ export interface FormBusy { idempotencyKey: string; outcome: FormOutcome; revisi
 export const formBusy = new Store<Record<string, FormBusy>>({});
 export const banners = new Store<BannerState[]>([]);
 export const notifications = new Store<PaneNotification[]>([]);
-/** 发到本标签页、尚未关闭的在场确认，按到达顺序排队，一次显示一个。 */
-export const presence = new Store<PanePresenceRequest[]>([]);
 /** 面板的最新修订号与角标；显示中的面板据此重新拉取。键为 panelKey(source, panelId)。 */
 export interface PanelState {
   revision: number;                 // 最近一次更新的修订号
@@ -99,35 +96,6 @@ function addNotification(notification: PaneNotification): void {
   if (!manualClose(notification)) setTimeout(() => dismissNotification(notification.source, notification.id), NOTIFY_MS[notification.level as "info" | "warning"]);
 }
 
-/** 本连接最近一次登记的设备；签名用的密钥与它不同（其他标签页重置过密钥）时先重新登记。 */
-let registered: { connectionId?: string; deviceId: string } | null = null;
-function sendDevice(device: Pick<DeviceInfo, "deviceId" | "publicKey" | "alg" | "label">): boolean {
-  const connectionId = ws.link.get().connectionId;
-  if (!ws.send({ type: "device", device: { deviceId: device.deviceId, publicKey: device.publicKey, alg: device.alg, label: device.label, connected: true } })) return false;
-  registered = { ...(connectionId ? { connectionId } : {}), deviceId: device.deviceId };
-  return true;
-}
-
-/** 注册本浏览器的设备密钥，使在场确认能路由到本连接并核对签名设备；不支持时确认框直接以 unsupported 回应。 */
-export async function registerDevice(): Promise<void> {
-  try { sendDevice(await getOrCreateDevice()); } catch { /* 不支持 WebCrypto 或 IndexedDB：确认时回应 unsupported。 */ }
-}
-
-/** 设备密钥的版本：本标签页或其他标签页重置密钥后加一，打开着的在场确认框据此重新读取签名设备。 */
-export const deviceVersion = new Store<number>(0);
-/** 同一浏览器的标签页共用 IndexedDB 中的密钥：一个标签页重置后通知其他标签页按新密钥重新登记。 */
-const deviceChannel = typeof BroadcastChannel === "function" ? new BroadcastChannel("pi-pane-device") : null;
-deviceChannel?.addEventListener("message", () => { deviceVersion.set((n) => n + 1); void registerDevice(); });
-
-/** 设置页的“重置设备密钥”：生成新密钥，在本标签页和其他已打开的标签页重新登记。 */
-export async function resetDeviceKey(): Promise<DeviceInfo> {
-  const device = await resetDevice();
-  sendDevice(device);
-  deviceVersion.set((n) => n + 1);
-  deviceChannel?.postMessage("reset");
-  return device;
-}
-
 let installed = false;
 /** onConnected 在每次连接建立时调用；横幅的来源可用性变化时也调用，用于重读插件列表和各来源的树。 */
 export function installPluginHandlers(onConnected: () => void): void {
@@ -135,11 +103,10 @@ export function installPluginHandlers(onConnected: () => void): void {
   ws.onMessage((message) => {
     switch (message.type) {
       case "banners":
-        // 连接建立：横幅以服务端列表为准；表单由服务端对齐后逐条重发并以 formsAligned 结束，期间保留旧列表；
-        // 在场确认属于旧连接，全部作废。
+        // 连接建立：横幅以服务端列表为准；表单由服务端对齐后逐条重发并以 formsAligned 结束，期间保留旧列表。
         banners.set(message.banners ?? []);
-        aligning = new Set(); presence.set([]); registered = null; forgetPanels(); panelGeneration.set((n) => n + 1);
-        void registerDevice(); onConnected();
+        aligning = new Set(); forgetPanels(); panelGeneration.set((n) => n + 1);
+        onConnected();
         break;
       case "banner": {
         const old = banners.get().find((b) => b.source === message.banner.source && b.id === message.banner.id);
@@ -153,11 +120,6 @@ export function installPluginHandlers(onConnected: () => void): void {
       case "formRemoved": removeForm(formKey(message.source, message.formId)); break;
       case "formsAligned": finishAlignment(); break;
       case "notification": addNotification(message.notification); break;
-      case "presence":
-        presence.set((list) => [...list.filter((p) => p.id !== message.request.id), message.request]);
-        void checkSigning(message.request);
-        break;
-      case "presenceClosed": presence.set((list) => list.filter((p) => p.id !== message.id)); break;
       case "panel": applyPanel(message.source, message.update); break;
       // 插件启用或变为不可用：重读插件列表、目录和各来源的树（没有横幅变化时也要刷新）。
       case "plugins": forgetPanels(message.source); onConnected(); break;
@@ -175,52 +137,6 @@ function applyPanel(source: string, update: PanelUpdate): void {
     const all = update.nodeId ? old?.all ?? 0 : update.revision;
     return { ...s, [key]: { revision: update.revision, all, nodes, ...(badgeCount === undefined ? {} : { badgeCount }) } };
   });
-}
-
-/** 浏览器无法签名（不支持 WebCrypto ECDSA 或 IndexedDB）时，确认不等用户操作，直接以 unsupported 结束。 */
-async function checkSigning(request: PanePresenceRequest): Promise<void> {
-  try { await getOrCreateDevice(); return; } catch { /* 下面以 unsupported 回应。 */ }
-  if (!presence.get().some((p) => p.id === request.id)) return;
-  await respondPresence(request, { error: "unsupported" });
-  toast(`本浏览器无法签名（不支持 WebCrypto 或 IndexedDB），已告知 ${pluginName(request.source)} 无法确认`, "error");
-}
-
-async function respondPresence(request: PanePresenceRequest, response: { proof: PresenceProof } | { error: "rejected" | "unsupported" }): Promise<void> {
-  presence.set((list) => list.filter((p) => p.id !== request.id));
-  if (!ws.send({ type: "presenceResponse", id: request.id, response })) {
-    const connectionId = ws.link.get().connectionId;
-    try { await api(`/api/presence/${encodeURIComponent(request.id)}`, { connectionId, response }); } catch { toast("确认未能送达服务端", "error"); }
-  }
-}
-
-/**
- * 回应在场确认：确认时用设备密钥签名，拒绝时回 rejected，浏览器不支持时回 unsupported。
- * shownDeviceId 是确认框上显示的签名设备：签名用的密钥与它不同（确认框打开后其他标签页重置了密钥）时不发送，
- * 返回 "deviceChanged"，确认框刷新为新设备后由用户重新确认。
- */
-export async function answerPresence(request: PanePresenceRequest, confirm: boolean, shownDeviceId?: string): Promise<void | "deviceChanged"> {
-  if (!confirm) return respondPresence(request, { error: "rejected" });
-  let proof: PresenceProof;
-  try {
-    try { proof = await signPresence(request.payload); }
-    catch (error) {
-      // 其他标签页正在重置密钥时可能短暂没有密钥：取得（或生成）当前密钥后再签一次。
-      if (!(error instanceof PresenceError && error.code === "noDevice")) throw error;
-      await getOrCreateDevice(); proof = await signPresence(request.payload);
-    }
-  } catch {
-    toast("本浏览器无法签名（不支持 WebCrypto 或 IndexedDB）", "error");
-    return respondPresence(request, { error: "unsupported" });
-  }
-  if (shownDeviceId !== undefined && proof.deviceId !== shownDeviceId) {
-    deviceVersion.set((n) => n + 1);
-    return "deviceChanged";
-  }
-  // 服务端按本连接登记的设备核对签名设备；密钥已被其他标签页重置时先按签名用的密钥重新登记（同一连接上按序送达）。
-  if (registered?.deviceId !== proof.deviceId || registered.connectionId !== ws.link.get().connectionId) {
-    sendDevice({ deviceId: proof.deviceId, publicKey: proof.publicKey, alg: proof.alg, label: deviceLabel() });
-  }
-  return respondPresence(request, { proof });
 }
 
 /**
