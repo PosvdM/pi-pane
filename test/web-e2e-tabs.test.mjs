@@ -93,8 +93,8 @@ test("Chrome 服务端同端口重启后旧页自动重连，新页直接进入�
 
 test("Chrome 打开主会话的页面在服务端同端口重启后保持连接，会话不在新实例中时回到会话列表", { timeout: 120_000 }, async t => {
   const s = await setup(t, { turns: [{ segments: [{ type: "text", text: "重启前的回复" }] }] }, {
-    // 重连后订阅的会话不在新实例中，页面重取快照只得到这一次 404（下方按 URL 和次数断言）。
-    allowedErrors: [/Failed to load resource: net::ERR_INTERNET_DISCONNECTED/, /status of 404 \(Not Found\) @ http:\/\/127\.0\.0\.1:\d+\/api\/sessions\/[^/]+\/snapshot$/],
+    // 重连后订阅的会话不在新实例中，页面重取快照得到一次 404；旧视图在重连前后还可能发出一次状态查询（下方按 URL 和次数断言）。
+    allowedErrors: [/Failed to load resource: net::ERR_INTERNET_DISCONNECTED/, /status of 404 \(Not Found\) @ http:\/\/127\.0\.0\.1:\d+\/api\/sessions\/[^/]+\/(snapshot|query)$/],
   }); if (!s) return;
   const { page, context, fixture } = s;
   await newSession(page, fixture);
@@ -118,6 +118,8 @@ test("Chrome 打开主会话的页面在服务端同端口重启后保持连接�
   assert.equal(sockets.length, count, "重连后不应反复断线重连");
   assert.ok(count >= 1 && !sockets.at(-1).isClosed(), "重连后的连接保持打开");
   assert.equal(await byId(page, "net-banner").count(), 0);
-  assert.deepEqual(missing, [`/api/sessions/${encodeURIComponent(id)}/snapshot`]);
-  assert.equal(page.paneErrors.filter(message => /status of 404/.test(message)).length, 1);
+  const base = `/api/sessions/${encodeURIComponent(id)}`;
+  assert.equal(missing.filter(path => path === base + "/snapshot").length, 1, "只重取一次快照");
+  assert.ok(missing.filter(path => path === base + "/query").length <= 1, "至多一次状态查询落到新实例");
+  assert.deepEqual(missing.filter(path => path !== base + "/snapshot" && path !== base + "/query"), []);
 });

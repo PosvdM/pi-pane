@@ -16,7 +16,8 @@ const webUi = fileURLToPath(new URL("./fixtures/web-ui.ts", import.meta.url));
 const serverOptions = () => ({ extraExtensions: [providerPath, webUi] });
 const text = value => [{ type: "text", text: value }];
 const hasUser = (view, value) => view.entries.some(entry => entry.message?.role === "user" && entry.message.content.some(block => block.text === value));
-const restartErrors = [/net::ERR_INTERNET_DISCONNECTED/, /net::ERR_CONNECTION_REFUSED/, /WebSocket connection to .* failed/];
+// 打开会话的旧页在重启后重取快照得到 404 并回到会话列表，旧视图还可能发出一次状态查询；只放行这两个 URL，次数在用例末尾断言。
+const restartErrors = [/net::ERR_INTERNET_DISCONNECTED/, /net::ERR_CONNECTION_REFUSED/, /WebSocket connection to .* failed/, /status of 404 \(Not Found\) @ http:\/\/127\.0\.0\.1:\d+\/api\/sessions\/[^/]+\/(snapshot|query)$/];
 
 async function dispatch(page, value, button) {
   const editor = byId(page, "composer");
@@ -193,6 +194,9 @@ test("#10 Chrome 服务端关停时排队的草稿（含图片）保存，重启
   await choose(fresh, b); await choose(fresh, a);
   assert.deepEqual(await draftNodes(fresh), want);
   assert.equal(await rows(fresh).count(), 0);
+  // 旧页没有反复重连：至多一次快照和一次状态查询的 404。
+  assert.ok(s.page.paneErrors.filter(message => /\/snapshot$/.test(message)).length <= 1);
+  assert.ok(s.page.paneErrors.filter(message => /\/query$/.test(message)).length <= 1);
 });
 
 test("#11 Chrome 停止已执行、结果返回前刷新发起页面：记录显示在待取回条中；另一独立浏览器配置也显示，两边同时放回只有一边拿到", { timeout: 150_000 }, async t => {

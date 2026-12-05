@@ -243,8 +243,9 @@ for (const kind of ["stop", "close"]) {
 test("取回草稿 Chrome 待放回的草稿在服务端同端口重启、重新打开后回到原会话输入框", { timeout: 150_000 }, async t => {
   const s = await setup(t, replyScript("预热完成"), {
     serverOptions,
-    // 旧页在服务端重启后自动重连，重发的会话 B 订阅不在新实例中，重取 B 的快照得到 404 后回到会话列表；只放行这个 URL，次数在用例末尾断言。
-    allowedErrors: [/net::ERR_INTERNET_DISCONNECTED/, /net::ERR_CONNECTION_REFUSED/, /WebSocket connection to .* failed/, /status of 404 \(Not Found\) @ http:\/\/127\.0\.0\.1:\d+\/api\/sessions\/[^/]+\/snapshot$/],
+    // 旧页在服务端重启后自动重连，重发的会话 B 订阅不在新实例中，重取 B 的快照得到 404 后回到会话列表；旧视图在重连前后还可能发出一次 B 的状态查询。
+    // 只放行这两个 URL，次数在用例末尾断言。
+    allowedErrors: [/net::ERR_INTERNET_DISCONNECTED/, /net::ERR_CONNECTION_REFUSED/, /WebSocket connection to .* failed/, /status of 404 \(Not Found\) @ http:\/\/127\.0\.0\.1:\d+\/api\/sessions\/[^/]+\/(snapshot|query)$/],
   }); if (!s) return;
   const { page, context, fixture } = s;
   const b = await create(s, "重启乙");
@@ -290,8 +291,10 @@ test("取回草稿 Chrome 待放回的草稿在服务端同端口重启、重新
   assert.equal(sockets.length, count, "旧页重连后不应反复断线重连");
   assert.ok(count >= 1 && !sockets.at(-1).isClosed(), "旧页重连后的连接保持打开");
   assert.equal(await byId(page, "net-banner").count(), 0);
-  assert.deepEqual(missing, [`/api/sessions/${encodeURIComponent(b.ref.id)}/snapshot`]);
-  assert.equal(page.paneErrors.filter(message => /status of 404/.test(message)).length, 1);
+  const base = `/api/sessions/${encodeURIComponent(b.ref.id)}`;
+  assert.equal(missing.filter(path => path === base + "/snapshot").length, 1, "旧页只重取一次快照");
+  assert.ok(missing.filter(path => path === base + "/query").length <= 1, "旧页至多一次状态查询落到新实例");
+  assert.deepEqual(missing.filter(path => path !== base + "/snapshot" && path !== base + "/query"), []);
   assert.equal(fresh.paneErrors.filter(message => /status of 404/.test(message)).length, 0);
 });
 
