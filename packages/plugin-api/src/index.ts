@@ -403,7 +403,7 @@ export interface FormSubmission {
 
 export type FormSubmitResult =
   | { status: "accepted"; message?: string }
-  | { status: "pending"; message?: string }          // 已受理、仍在处理（如等待用户在场确认）
+  | { status: "pending"; message?: string }          // 已受理、仍在处理（如等待后台服务）
   | { status: "alreadyHandled"; message?: string }   // 已在别处处理
   | { status: "stale"; form: FormSpec }               // 表单已更新，请按新版本重填
   | { status: "failed"; message: string }
