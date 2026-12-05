@@ -143,7 +143,7 @@ export interface RequestOrigin {
 }
 ```
 
-`connectionId` 必须是当前在线的浏览器 WebSocket 连接，否则 pi-pane 拒绝该请求。pi-pane 的 HTTP 接口不要求凭证，本机任何进程都能调用（见 [architecture.md](architecture.md#鉴权)），所以 `RequestOrigin` 只说明请求经由哪个标签页的连接发出，不能证明是用户本人在操作。
+`connectionId` 必须是当前在线的浏览器 WebSocket 连接，否则 pi-pane 拒绝该请求。pi-pane 只核对请求体中的 `connectionId` 是否在线，不把 HTTP 请求与这条连接或标签页绑定；HTTP 接口不要求凭证，本机任何进程都能调用（见 [architecture.md](architecture.md#鉴权)）。所以 `RequestOrigin` 只是请求声明的连接，不能证明请求来自该标签页，也不能证明是用户本人在操作。
 
 pi-pane 不检查请求对端进程（PID），`RequestOrigin` 里没有这类字段。
 
