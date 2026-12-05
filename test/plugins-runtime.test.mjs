@@ -79,6 +79,19 @@ const unavailable = error => error instanceof PaneError && error.code === "plugi
 const failed = error => error instanceof PaneError && error.code === "pluginFailed";
 const timeout = error => error instanceof PaneError && error.code === "pluginTimeout";
 
+test("版本按清单、实例和 pi-pane 三方交集协商：清单 [1, 2]、实例 [1, 1] 以 v1 加载；清单 [2, 2]、实例 [1, 1] 拒绝", async t => {
+  const f = await fixture(t);
+  const narrow = await f.plugin("narrow", { metadataProtocol: [1, 2], protocol: [1, 1] });
+  const disjoint = await f.plugin("disjoint", { metadataProtocol: [2, 2], protocol: [1, 1] });
+  const loaded = f.runtime([relative(f.home, narrow.directory), relative(f.home, disjoint.directory)]);
+  await loaded.runtime.start();
+  const [narrowState, disjointState] = loaded.runtime.list();
+  assert.equal(narrowState.state, "active");
+  assert.equal(narrowState.paneProtocol, 1);
+  assert.equal(narrow.control.context.paneProtocol, 1);
+  assert.equal(disjointState.state, "failed");
+});
+
 test("加载目录插件、协商双重范围并在激活前创建私有上下文", async t => {
   const f = await fixture(t);
   const plugin = await f.plugin("sample", { metadataProtocol: [1, 3], protocol: [1, 4] });

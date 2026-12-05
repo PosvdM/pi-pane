@@ -269,7 +269,7 @@ CLI 的静态目录默认是相对 server dist 的 `../../web/dist`，可用配�
 | 只读子会话、面板与渲染目录 | `plugins-http`：快照、流、面板与静态动作目录；`plugins-host`：会话图片提取、来源隔离、渲染器冲突按配置顺序选择、停用清理和退订后的迟到回调隔离。 |
 | 动作、发送和表单幂等 | `plugins-operations`：共享键命名空间、内容冲突、并发 pending、返回 pending 后查询、真正迟到的最终结果、24 小时保留、容量限制与原样来源传递；`plugins-http`：浏览器同键重试。 |
 | 持久表单与待处理区 | `plugins-operations`：排序、revision、权威对齐和并发事件、双标签页 claim、失败释放、cancel、过期由插件裁定；`plugins-http`：两标签页提交仅一次接受，`formRemoved` 包含来源，浏览器重连/tree reset 对齐、并发查询合并及异常隔离。 |
-| 协议版本与请求来源 | `plugins-protocol`：pi-pane 支持 `[1, 2]` 并取交集中的最大值；v2 插件拿不到 `userPresence`，v1 插件的 `confirm()` 以 `unsupported` 拒绝、`devices()` 为空、不发任何帧；`RequestOrigin` 由服务端按在线连接填写，不含 `deviceId`；`plugins-http`：伪造或已断开的 `connectionId` 返回 403。 |
+| 协议版本与请求来源 | `plugins-protocol`：pi-pane 支持 `[1, 2]` 并取交集中的最大值；`plugins-runtime`：清单、实例与 pi-pane 三方取交集，清单 `[1, 2]`、实例 `[1, 1]` 以 v1 加载；v2 插件拿不到 `userPresence`，v1 插件的 `confirm()` 以 `unsupported` 拒绝、`devices()` 为空、不发任何帧；`RequestOrigin` 由服务端按在线连接填写，不含 `deviceId`；`plugins-http`：伪造或已断开的 `connectionId` 返回 403。 |
 | 保活与主动关闭 | `plugins-holds`：仅列托管、读取历史、预登记 hold、多重 hold、空闲回收、关闭二次确认、旧 release 空操作、进程切换不迁移 hold；`plugins-host`：失败和停用释放插件资源。 |
 | 横幅故障 | `plugins-banners`：原子写、重启、加载失败/停用保留 persistent 并标注不可用、来源恢复后 listBanners 与显式清除、配置移除二次确认/审计、I/O 失败保留旧状态；`plugins-http`：新连接重发、停用和重启、禁止删除仍配置来源。 |
 | 通知与关闭门禁 | `plugins-host`：通知按来源去重；`shutdown-ingress`：插件全路由统一拒绝关闭后的请求，multipart 解析前不插入无关异步路由；`backpressure`：同名不同来源的增量与 resync 隔离。 |

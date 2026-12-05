@@ -3,7 +3,7 @@ import { readFile, realpath, rename, unlink, writeFile } from "node:fs/promises"
 import { createRequire } from "node:module";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
-import { negotiateProtocol, type PaneHostContext, type PanePlugin } from "@pi-pane/plugin-api";
+import { negotiateProtocol, PANE_PROTOCOL_RANGE, type PaneHostContext, type PanePlugin } from "@pi-pane/plugin-api";
 import { ensurePrivateDir } from "pi-hostkit";
 import { duration, PaneError } from "../errors.js";
 
@@ -172,7 +172,7 @@ export class PluginRuntime {
     return this.writes;
   }
 
-  private async metadata(locator: string): Promise<{ directory: string; entry: string; protocol: number; version: string }> {
+  private async metadata(locator: string): Promise<{ directory: string; entry: string; protocol: [number, number]; version: string }> {
     if (typeof locator !== "string" || !locator.length) throw new Error("插件定位符必须为目录或 npm 包名");
     const packageName = /^(?:@[^/\\]+\/)?[^/\\]+$/.test(locator) && !locator.startsWith(".") && !isAbsolute(locator);
     let directory: string; let contents: string;
@@ -198,7 +198,9 @@ export class PluginRuntime {
     if (isAbsolute(metadata.entry) || inside === ".." || inside.startsWith(`..${sep}`) || isAbsolute(inside)) {
       throw new Error("插件入口必须位于包目录内");
     }
-    const protocol = negotiateProtocol(metadata.paneProtocol);
+    // 清单与 pi-pane 范围的交集；negotiateProtocol 校验两个范围并在没有交集时拒绝。实例的范围在导入后再与这个交集协商。
+    const high = negotiateProtocol(metadata.paneProtocol);
+    const protocol: [number, number] = [Math.max(metadata.paneProtocol[0], PANE_PROTOCOL_RANGE[0]), high];
     return { directory, entry, protocol, version: typeof manifest.version === "string" ? manifest.version : "未声明" };
   }
 
@@ -231,7 +233,7 @@ export class PluginRuntime {
         return { plugin, id };
       });
       // 元数据和实例同时约束版本，不能让实例扩大包声明的范围。
-      entry.view.paneProtocol = negotiateProtocol(plugin.paneProtocol, [metadata.protocol, metadata.protocol]);
+      entry.view.paneProtocol = negotiateProtocol(plugin.paneProtocol, metadata.protocol);
       if (typeof plugin.activate !== "function") throw new Error("插件缺少 activate 方法");
       await this.run(entry, "保存来源", () => this.persistSources());
       const dataDir = join(this.home, "plugins", id);
