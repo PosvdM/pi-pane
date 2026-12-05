@@ -4,7 +4,8 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdir, readdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { PiStore, defaultSessionDir, fileKey } from "../packages/server/dist/store.js";
+import { homedir } from "node:os";
+import { PiStore, defaultSessionDir, expandPiPath, fileKey, piHomeDir } from "../packages/server/dist/store.js";
 import { isWin, piFixture, providerPath, until } from "./fixtures/helpers.mjs";
 import { startServer, pair, open, control, snapshot, request } from "./fixtures/client.mjs";
 
@@ -154,6 +155,62 @@ test("PI_CODING_AGENT_DIR 未设置或为空时，主目录按 pi 子进程的 o
       assert.ok(fileKey(pane).startsWith(fileKey(expectedHome)), `${item.name}：${pane}`);
       assert.equal(fileKey(pane), fileKey(await piCliSessionDir(fixture, env)), item.name);
     }
+  } finally { await server?.close(); await fixture.cleanup(); }
+});
+
+test("传给 pi 的环境里没有主目录变量时，主目录按 pi 子进程实际取得的值计算", { timeout: 60000 }, async () => {
+  const fixture = await piFixture(); let server;
+  try {
+    // 夹具已把本进程（pane 所在进程）的 HOME、USERPROFILE 指向现场；传给 pi 的隔离环境里两者都没有。
+    assert.equal(fileKey(homedir()), fileKey(fixture.home));
+    const env = withoutSessionDir(fixture); delete env.HOME; delete env.USERPROFILE; delete env.PI_CODING_AGENT_DIR;
+    // pi 的主目录就是子进程里 os.homedir() 的结果，子进程和 hostkit 一样由本进程用 Node 拉起；
+    // 这里只计算路径，不让 pi 在真实主目录里写文件。
+    const childHome = await run(process.execPath, ["-e", "process.stdout.write(require('node:os').homedir())"], { cwd: fixture.cwd, env, timeout: 30000 });
+    // Windows 上 Node 从父进程补入缺少的 USERPROFILE，子进程得到本进程的主目录；其他平台取系统账号的主目录。
+    if (isWin) assert.equal(fileKey(childHome), fileKey(fixture.home));
+    else assert.notEqual(fileKey(childHome), fileKey(fixture.home));
+    assert.equal(piHomeDir(env), childHome);
+    assert.equal(expandPiPath("~/pane-sessions", env), path.join(childHome, "pane-sessions"));
+    server = await startServer(fixture, { env, agentDir: undefined });
+    assert.equal(server.sessions.store.agentDir, path.join(childHome, ".pi", "agent"));
+    const store = new PiStore(fixture.install, fixture.agentDir, path.join(fixture.root, "tmp"), { ...env, PI_CODING_AGENT_SESSION_DIR: "~/pane-sessions" });
+    assert.equal(await store.sessionDir(fixture.cwd), path.join(childHome, "pane-sessions"));
+  } finally { await server?.close(); await fixture.cleanup(); }
+});
+
+// Windows 上 USERPROFILE 为空时 os.homedir() 报错，pi 无法启动，主目录不会展开为空字符串。
+test("主目录为空、会话目录展开为空字符串时，与 pi 一样按未配置处理", { timeout: 300000, skip: isWin && "Windows 上主目录不会为空" }, async () => {
+  const fixture = await piFixture(reply); let server;
+  try {
+    const settings = path.join(fixture.agentDir, "settings.json"); const original = JSON.parse(await readFile(settings, "utf8"));
+    const expected = defaultSessionDir(fixture.agentDir, fixture.cwd);
+    const cases = [
+      { name: "环境变量为 ~", environment: "~" },
+      // 环境变量非空时 pi 不再读设置，展开后为空也用默认目录。
+      { name: "环境变量为 ~，全局设置另有目录", environment: "~", global: "relative-sessions" },
+      { name: "全局设置为 ~", global: "~" },
+    ];
+    for (const item of cases) {
+      await writeFile(settings, JSON.stringify(item.global ? { ...original, sessionDir: item.global } : original));
+      const env = { ...withoutSessionDir(fixture), HOME: "" }; if (item.environment) env.PI_CODING_AGENT_SESSION_DIR = item.environment;
+      const store = new PiStore(fixture.install, fixture.agentDir, path.join(fixture.root, "tmp"), env);
+      assert.equal(fileKey(await store.sessionDir(fixture.cwd)), fileKey(expected), item.name);
+      const created = await piCliSessionDir(fixture, env);
+      assert.equal(fileKey(created), fileKey(expected), item.name);
+      // 不带已知项目的列表也按默认存储扫描子目录，能看到 pi 新建的会话。
+      assert.ok((await store.list()).some((row) => fileKey(path.dirname(row.path)) === fileKey(expected)), item.name);
+    }
+    // HOME 为空时 pi 的 agent 目录是相对路径 .pi/agent，按会话 cwd 解析。
+    await writeFile(settings, JSON.stringify(original));
+    const env = { ...withoutSessionDir(fixture), HOME: "" }; delete env.PI_CODING_AGENT_DIR;
+    server = await startServer(fixture, { env, agentDir: undefined });
+    assert.equal(server.sessions.store.agentDir, path.join(".pi", "agent"));
+    const pane = await server.sessions.store.sessionDir(fixture.cwd);
+    await server.close(); server = undefined;
+    await mkdir(path.join(fixture.cwd, ".pi", "agent"), { recursive: true });
+    assert.equal(fileKey(pane), fileKey(defaultSessionDir(path.join(fixture.cwd, ".pi", "agent"), fixture.cwd)));
+    assert.equal(fileKey(pane), fileKey(await piCliSessionDir(fixture, env)));
   } finally { await server?.close(); await fixture.cleanup(); }
 });
 
