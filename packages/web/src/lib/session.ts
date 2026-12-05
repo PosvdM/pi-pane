@@ -66,6 +66,7 @@ function scheduleStateRefresh(): void {
 function onEvent(id: string, record: Parameters<typeof apply>[1]): void {
   const state = current.get();
   if (!state || state.id !== id || !state.model || (reloading?.id === id && reloading.nav === nav)) return;
+  if (reloadRetry?.timer && reloadRetry.id === id && reloadRetry.nav === nav) return;
   const revision = state.model.view.controlRevision;
   if (retiredEpochs.has(record.cursor.epoch)) return;
   const result = apply(state.model, record);
@@ -86,16 +87,26 @@ function onEvent(id: string, record: Parameters<typeof apply>[1]): void {
   current.touch();
 }
 
+/**
+ * 快照重取以非 404 失败后的重试：同一会话、同一导航内延迟逐次加倍，最长 5 秒。
+ * 重取成功前不续订：服务端对未登记会话的订阅和不连续的游标都会回 resync，立即续订会使订阅、resync、重取无间隔地循环。
+ * 等待重试期间到达的事件也不应用（本地模型已过时，下一次快照会包含它们），避免每条事件都绕过退避立即重取。
+ */
+let reloadRetry: { id: string; nav: number; delay: number; timer: ReturnType<typeof setTimeout> | null } | null = null;
+function cancelReloadRetry(): void { if (reloadRetry?.timer) { clearTimeout(reloadRetry.timer); reloadRetry.timer = null; } }
+
 /** 重新取快照并以新游标续订。 */
 export function reload(): Promise<void> {
   const state = current.get(); if (!state) return Promise.resolve();
   if (reloading && reloading.id === state.id && reloading.nav === nav) return reloading.promise;
   const id = state.id; const epoch = state.model?.view.cursor.epoch; const mine = nav;
+  cancelReloadRetry();
   const promise = (async () => {
     try {
       const view = await api<PaneSessionView>(`/api/sessions/${encodeURIComponent(id)}/snapshot`);
       if (current.get()?.id !== id || nav !== mine) return;
       if (epoch && epoch !== view.cursor.epoch) retiredEpochs.add(epoch);
+      reloadRetry = null;
       const replaced = current.get()?.model?.replaced;
       setModel(id, view);
       if (replaced && current.get()?.model) current.get()!.model!.replaced = replaced;
@@ -108,7 +119,12 @@ export function reload(): Promise<void> {
           return;
         }
         current.set((s) => s && { ...s, error: (error as Error).message });
+        const delay = reloadRetry?.id === id && reloadRetry.nav === mine ? Math.min(5000, reloadRetry.delay * 2) : 500;
+        const retry: NonNullable<typeof reloadRetry> = { id, nav: mine, delay, timer: null };
+        retry.timer = setTimeout(() => { retry.timer = null; if (reloadRetry === retry && current.get()?.id === id && nav === mine) void reload(); }, delay);
+        reloadRetry = retry;
       }
+      return;
     } finally { if (reloading?.id === id && reloading.nav === mine) reloading = null; }
     // 导航已经换了会话时，新会话的订阅不受这次重取影响。
     if (current.get()?.id !== id || nav !== mine) return;
@@ -145,6 +161,7 @@ export async function open(id: string): Promise<void> {
 /** 主界面卸载或打开插件节点时：导航代次加一，取消订阅并清空当前会话，在途的打开、重取和控制结果不再改动视图。 */
 export function detach(): void {
   nav++;
+  cancelReloadRetry(); reloadRetry = null;
   unsubscribe?.(); unsubscribe = null;
   current.set(null);
 }

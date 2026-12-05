@@ -175,10 +175,15 @@ function Settings() {
   );
 }
 
+/** 依赖当前会话的弹层：会话被清空（如服务端重启后快照 404、打开插件节点）时关闭，界面回到会话列表。 */
+const SESSION_OVERLAYS = ["models", "thinking", "fork", "session-info"];
+
 export function Overlays() {
   const which = useStore(overlay);
-  const hosted = useStore(current)?.model?.view.hosted;
+  const state = useStore(current);
+  const hosted = state?.model?.view.hosted;
   if (!which) return null;
+  if (SESSION_OVERLAYS.includes(which) && !state) { setTimeout(() => { if (!current.get() && overlay.get() === which) overlay.set(null); }); return null; }
   if (["models", "thinking", "fork"].includes(which) && !hosted) { setTimeout(() => { overlay.set(null); toast("会话还没有启动，先发送一条消息"); }); return null; }
   switch (which) {
     case "settings": return <Settings />;
