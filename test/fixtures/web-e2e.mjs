@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { requireChrome, launch, open, startWebServer, assertNoPageErrors, screenshot } from "./browser.mjs";
+import { requireChrome, launch, open, startWebServer, assertNoPageErrors, consoleText, screenshot } from "./browser.mjs";
 import { piFixture, until } from "./helpers.mjs";
 import { snapshot } from "./client.mjs";
 import { draftKey as restoredDraftKey } from "../../packages/web/src/lib/restored.ts";
@@ -24,7 +24,7 @@ export async function records(file) {
 export function observePage(page) {
   page.paneErrors = [];
   page.on("console", message => {
-    if (message.type() === "error" || /Content Security Policy/i.test(message.text())) page.paneErrors.push(`console: ${message.text()}`);
+    if (message.type() === "error" || /Content Security Policy/i.test(message.text())) page.paneErrors.push(consoleText(message));
   });
   page.on("pageerror", error => page.paneErrors.push(`pageerror: ${error.message}`));
   return page;

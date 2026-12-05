@@ -567,6 +567,7 @@ pi-pane 不使用 Cookie，也不在磁盘上保存访问凭证。
 - 握手时做请求来源校验，URL 和握手头里不带凭证。
 - 连接建立后，服务端先发一条 `banners`（当前全部插件横幅，并带 `paneProtocol`、`connectionId`），随后对齐插件持久表单，逐条发送 `form`，最后发一条 `formsAligned`；对齐期间仍可处理其他订阅。每次重连都一样，所以横幅与待处理表单不依赖事件缓冲。浏览器在对齐期间保留原有的待处理列表，收到 `formsAligned` 时移除这一批里没有的表单（断线期间已在别处处理、撤回或过期，错过了移除帧），并关闭仍打开着的对应弹窗。浏览器收到 `banners` 后才发送订阅。
 - 会话订阅帧为 `{ type: "subscribe", ref, after: StreamCursor }`，取消帧为 `{ type: "unsubscribe", ref }`；`ref.source` 可以是 `pane` 或已启用的插件。每个连接以完整的 `(source, id)` 隔离订阅和慢客户端重同步，插件同名会话不会覆盖主会话。
+- 订阅的主会话不在本实例中（如服务端同端口重启后，旧页重连时重发订阅）时，服务端不关闭连接，只向该订阅发一条 `resync` 事件，不登记订阅。浏览器重取快照得到 404，退出该会话、取消订阅，回到会话列表。
 - 插件树订阅帧为 `{ type: "treeSubscribe", source, after: TreeCursor }`，取消帧为 `{ type: "treeUnsubscribe", source }`。插件负责快照切点和重放边界，服务端转发 `tree` 变更；浏览器按 [树同步规则](plugin-api.md#同步) 合并分页、修订号和 tombstone。
 - 心跳帧为 `{ type: "ping" }`，服务端回 `{ type: "pong" }`。二进制帧、无法解析的帧和不认识的帧使服务端以关闭码 4400 关闭连接，浏览器随后重连。
 - 插件的同步订阅异常通过现有 `notification` 错误消息报告，只影响该插件的订阅，不关闭承载主会话的共享连接。

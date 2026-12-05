@@ -100,7 +100,15 @@ export function reload(): Promise<void> {
       setModel(id, view);
       if (replaced && current.get()?.model) current.get()!.model!.replaced = replaced;
     } catch (error) {
-      if (current.get()?.id === id && nav === mine) current.set((s) => s && { ...s, error: (error as Error).message });
+      if (current.get()?.id === id && nav === mine) {
+        if (error instanceof ApiError && error.status === 404) {
+          // 会话已不在本实例中（如服务端重启后旧页重连）：退出该会话，取消订阅，回到会话列表。
+          sessionStorage.removeItem(LAST_SESSION_KEY);
+          detach();
+          return;
+        }
+        current.set((s) => s && { ...s, error: (error as Error).message });
+      }
     } finally { if (reloading?.id === id && reloading.nav === mine) reloading = null; }
     // 导航已经换了会话时，新会话的订阅不受这次重取影响。
     if (current.get()?.id !== id || nav !== mine) return;

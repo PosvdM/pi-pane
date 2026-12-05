@@ -48,7 +48,7 @@ export async function open(browser, server, opts = {}) {
     page.paneErrors = [];
     page.on("console", message => {
       if (message.type() === "error" || /Content Security Policy/i.test(message.text())) {
-        page.paneErrors.push(`console: ${message.text()}`);
+        page.paneErrors.push(consoleText(message));
       }
     });
     page.on("pageerror", error => page.paneErrors.push(`pageerror: ${error.message}`));
@@ -59,6 +59,15 @@ export async function open(browser, server, opts = {}) {
     await context.close();
     throw error;
   }
+}
+
+/**
+ * 收集器记录的控制台错误文本。资源加载失败（如 404）的消息本身不含 URL，附上 ` @ <资源 URL>`，
+ * 白名单可以按 URL 放行。
+ */
+export function consoleText(message) {
+  const text = message.text(); const url = message.location()?.url;
+  return `console: ${text}${url && text.startsWith("Failed to load resource") ? ` @ ${url}` : ""}`;
 }
 
 export function assertNoPageErrors(page, whitelist = []) {

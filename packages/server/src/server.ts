@@ -294,7 +294,16 @@ export class PaneServer {
           const ref = { source: message.ref.source, id: message.ref.id };
           // 重新订阅时，待回答的询问只补发给本连接，不广播给已订阅的其他标签页。
           if (ref.source === "pane") {
-            const off = this.sessions.subscribe(ref.id, message.after as StreamCursor, emit, (request) => this.push(client, { type: "ui_request", ref, request }));
+            let off: () => void;
+            try { off = this.sessions.subscribe(ref.id, message.after as StreamCursor, emit, (request) => this.push(client, { type: "ui_request", ref, request })); }
+            catch (error) {
+              if (!(error instanceof PaneError) || error.code !== "sessionMissing") throw error;
+              // 会话不在本实例中（如服务端重启后旧页重发订阅）：只让这个订阅失败，不关闭连接。
+              // 发一条 resync，浏览器重取快照得到 404 后退出该会话。
+              const after = message.after as StreamCursor | undefined;
+              emit({ ref, cursor: { epoch: typeof after?.epoch === "string" ? after.epoch : "", seq: typeof after?.seq === "number" ? after.seq : 0 }, event: { type: "resync" } });
+              return;
+            }
             // 该会话的清出草稿记录增删时通知，浏览器重新读取待取回列表。
             const offDrafts = this.sessions.outbox.onChange((sessionId) => { if (sessionId === ref.id) this.push(client, { type: "drafts_changed", ref }); });
             client.subscriptions.set(key, () => { offDrafts(); off(); });
