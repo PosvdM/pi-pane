@@ -14,7 +14,7 @@ import { BridgeBroker } from "./bridge.js";
 import { assert, PaneError } from "./errors.js";
 import { Sessions, type SessionManagerOptions } from "./sessions.js";
 import type { PaneClaimResult, PaneSavedDraftsList } from "./web-api.js";
-import { PiStore } from "./store.js";
+import { expandPiPath, piHomeDir, PiStore } from "./store.js";
 import { TrustDecisions } from "./trust.js";
 import { observeHostkit } from "./hostkit-cleanup.js";
 import { CLOSE_IO_TIMEOUT_MS } from "./inflight.js";
@@ -123,9 +123,11 @@ export class PaneServer {
     const piStatus = assessPi(pi, options.testedPiVersions ?? loadTestedPiVersions());
     // 未测过时的规则核对可能要等 hostkit 的子进程，放到后台，不推迟取实例锁、恢复会话和监听端口。
     const rules = piStatus.tested ? undefined : verifyPiRules(pi, options.piRulesCheck);
-    const home = options.env?.HOME ?? process.env.HOME ?? process.env.USERPROFILE ?? "";
-    const agentDir = options.agentDir ?? options.env?.PI_CODING_AGENT_DIR ?? process.env.PI_CODING_AGENT_DIR ?? path.join(home, ".pi/agent");
-    const server = new PaneServer(options, new PiStore(pi, agentDir, path.join(options.home, "tmp"), options.env ?? process.env), piStatus);
+    // pi 子进程使用这份环境（见 driver.ts），agent 目录按它在子进程里的取值计算。
+    const env = options.env ?? process.env;
+    // 与 pi 的 getAgentDir() 一致：空值视为未设置，`~` 等按 pi 的路径规则展开；相对路径保留，由 PiStore 按会话 cwd 解析。
+    const agentDir = options.agentDir ?? (env.PI_CODING_AGENT_DIR ? expandPiPath(env.PI_CODING_AGENT_DIR, env) : path.join(piHomeDir(env), ".pi", "agent"));
+    const server = new PaneServer(options, new PiStore(pi, agentDir, path.join(options.home, "tmp"), env), piStatus);
     try {
       const lock = await server.sessions.inflight.run("server.acquireInstanceLock", () => observeHostkit(() => acquireInstanceLock("pi-pane", options.home), (error) => server.sessions.recordCleanupFailure(error))); assert(lock, "instanceBusy", "同一数据目录已有 pi-pane 服务端", 409); server.lock = lock;
       await server.sessions.recover();
