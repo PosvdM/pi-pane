@@ -5,6 +5,8 @@ import { normalize, plainText, prependDrafts, displayQueued, parseSlash, isEmpty
 import { SourceTree, TreePins, MAX_OPEN_NODE_IDS, isHot, childrenAcross, hiddenChildren, missingParents, orphanHistory, unassigned } from "../packages/web/src/lib/tree-state.ts";
 import { addNotificationTo, clampSidebar, sortBanners, splitActions, visibleBanners } from "../packages/web/src/lib/plugin-state.ts";
 import { SessionModel } from "../packages/server/dist/model.js";
+import { titleFromText as serverTitle } from "../packages/server/dist/session-title.js";
+import { firstUserText, titleFromText } from "../packages/web/src/lib/title.ts";
 
 const ref = { source: "pane", id: "测试会话" };
 const text = value => ({ type: "text", text: value });
@@ -428,4 +430,23 @@ test("横幅排序与折叠、标题栏动作上限、侧栏宽度范围", () =>
   assert.deepEqual(visibleBanners(errors, true), { shown: errors, folded: 0 });
   assert.deepEqual(splitActions([1, 2, 3, 4, 5]), { shown: [1, 2, 3], more: [4, 5] });
   assert.deepEqual([100, 240, 300, 480, 900, NaN].map(clampSidebar), [240, 240, 300, 480, 480, 280]);
+});
+
+test("首条文本标题：去掉图片标签、取第一个非空行、压空白、超过 40 个字符截断加“…”，前端与服务端规则相同", () => {
+  const cases = [
+    ["", ""], [" \n\t ", ""], ["[Image #1]", ""], ["[Image #1][Image #12]\n  ", ""],
+    ["短标题", "短标题"], ["  前后空白  ", "前后空白"], ["\n\n第一行\n第二行", "第一行"], ["a\r\nb", "a"], ["a\rb", "a"],
+    ["连续   空白\t和　全角空格", "连续 空白 和 全角空格"], ["[Image #1]\n看看这张图[Image #2]，再对比", "看看这张图 ，再对比"],
+    ["看[Image #1]图", "看 图"], ["手写的 [Image] 和 [Image #x] 保留", "手写的 [Image] 和 [Image #x] 保留"],
+    ["字".repeat(40), "字".repeat(40)], ["字".repeat(41), "字".repeat(40) + "…"],
+    ["😀".repeat(41), "😀".repeat(40) + "…"], ["a" + "😀".repeat(40), "a" + "😀".repeat(39) + "…"],
+  ];
+  for (const [input, expected] of cases) {
+    assert.equal(titleFromText(input), expected, JSON.stringify(input));
+    assert.equal(serverTitle(input), expected, "服务端：" + JSON.stringify(input));
+  }
+  for (const value of [undefined, null, 42]) { assert.equal(titleFromText(value), ""); assert.equal(serverTitle(value), ""); }
+  const user = (content) => ({ type: "message", message: { role: "user", content } });
+  assert.equal(firstUserText([{ type: "message", message: { role: "assistant", content: "助手" } }, user([{ type: "image", assetId: "a" }]), user([{ type: "text", text: "一" }, { type: "text", text: "二" }])]), "一 二");
+  assert.equal(firstUserText([user("[Image #1]"), user("后续")]), "[Image #1]", "有文本的首条用户消息占据位置，标题为空时由调用方显示占位文字");
 });
