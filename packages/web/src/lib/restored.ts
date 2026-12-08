@@ -3,7 +3,7 @@
 // 未挂载时每批存成一条独立的待放回记录，输入框挂载时取走。
 // localStorage 写入失败（如超出配额）时记录暂存在内存，只保留到页面关闭前，由输入框显示错误提示。
 // 纯逻辑，Storage 和 Web Locks 由调用方传入，可在 Node.js 中测试。
-import { isEmpty, normalize } from "./draft.ts";
+import { isEmpty, normalize, prependDrafts } from "./draft.ts";
 import { Store } from "./store.ts";
 import { TAB_ID, tabLock } from "./tab.ts";
 import type { DraftNode } from "./types.ts";
@@ -251,6 +251,31 @@ export function attachComposer(sessionId: string, composer: ComposerHandle): () 
   return () => { if (composers.get(sessionId) === composer) composers.delete(sessionId); };
 }
 
+/**
+ * 冷启动换 id 的接续：新会话的第一条消息启动 pi 后，pi 用自己的会话 id 取代 pi-pane 临时分配的 id，本页随之跟随到新会话
+ * （session.ts）。原 id 的会话没有保存，侧栏不再列出，所以本页在原 id 下的草稿、待放回记录和提示要并入新会话：
+ * 跟随时登记（新 id → 原 id），新会话的输入框挂载、读出草稿之前由 takeCarried 合并。键：新会话 id；值：原会话 id。
+ */
+const carried = new Map<string, string>();
+export function carryDrafts(from: string, to: string): void { if (from && from !== to) carried.set(to, from); }
+/**
+ * 把登记的原会话在本标签页的草稿放到新会话草稿之前，待放回记录改挂到新会话，归属不明的提示条数累加到新会话。
+ * 先写入新会话的记录，写入成功后才删除原记录。没有登记时什么都不做。
+ */
+export function takeCarried(storage: Storage, to: string, tabId: string): void {
+  const from = carried.get(to); if (from === undefined) return;
+  carried.delete(to);
+  const old = loadDraft(storage, from, tabId);
+  if (!isEmpty(old) && saveDraft(storage, to, tabId, prependDrafts([old], loadDraft(storage, to, tabId)))) saveDraft(storage, from, tabId, []);
+  const source = batchPrefix(from); const target = batchPrefix(to);
+  for (const key of keys(storage, source)) {
+    const value = read(storage, key);
+    if (value !== null && persist(storage, to, target + key.slice(source.length), value)) persist(storage, from, key, null);
+  }
+  const notice = loadNotice(storage, from);
+  if (notice) { addNotice(storage, to, notice.count); clearNotice(storage, from); }
+}
+
 /** 本页面正在等待结果的在途提交：键 → 释放 Web Lock 的回调。 */
 const live = new Map<string, () => void>();
 /** 当前环境的 Web Locks；不可用时（例如非安全上下文）为 null。 */
@@ -275,9 +300,10 @@ export function beginSubmit(storage: Storage, sessionId: string, nodes: DraftNod
 /**
  * 结束在途提交。sent：已送达，丢弃记录；failed：确定没有执行，原样放回该会话；
  * unknown：结果无法确认，放回并标记归属不明。放回不覆盖输入框中的现有内容，之后才删除记录。
+ * owner：放回的会话，默认是提交时的会话；冷启动时会话 id 改变、本页已跟随到新会话时为新会话（session.ts 的 followed）。
  */
-export function finishSubmit(storage: Storage, flight: Flight, end: "sent" | "failed" | "unknown"): void {
-  if (end !== "sent") deliverRestored(storage, flight.sessionId, [{ nodes: flight.nodes, uncertain: end === "unknown" }], end === "unknown" ? "结果无法确认的消息已放回输入框" : null);
+export function finishSubmit(storage: Storage, flight: Flight, end: "sent" | "failed" | "unknown", owner = flight.sessionId): void {
+  if (end !== "sent") deliverRestored(storage, owner, [{ nodes: flight.nodes, uncertain: end === "unknown" }], end === "unknown" ? "结果无法确认的消息已放回输入框" : null);
   persist(storage, flight.sessionId, flight.key, null);
   live.get(flight.key)?.();
   live.delete(flight.key);

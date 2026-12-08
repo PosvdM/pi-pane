@@ -1,7 +1,7 @@
 // 当前打开的会话：取快照、订阅事件、发送控制命令、处理冲突与会话替换。
 import { api, ApiError, newId } from "./api.ts";
 import { apply, fromSnapshot, prependHistory, type Entry, type ModelState } from "./session-model.ts";
-import { deliverRestored } from "./restored.ts";
+import { carryDrafts, deliverRestored } from "./restored.ts";
 import { closePluginView } from "./plugin-session.ts";
 import { awaitSaved, claimSaved, recordDrafts } from "./saved-drafts.ts";
 import { Store } from "./store.ts";
@@ -37,6 +37,30 @@ const retiredEpochs = new Set<string>();
 let followUntil = 0;
 /** 跟随窗口所属的导航代次；离开该导航后窗口失效。 */
 let followNav = -1;
+/** 跟随窗口由冷启动的发送打开：跟随时把原会话在本页的草稿并入新会话（restored.ts 的 carryDrafts）。 */
+let followCarry = false;
+/**
+ * 本页跟随过的、由本页自己的操作引起的会话替换：跟随前的导航代次 → 跟随后的导航代次和会话 id。
+ * 发起操作的代码据此判断结果是否仍属于用户正在看的会话（followed）。
+ */
+const follows = new Map<number, { nav: number; id: string }>();
+/**
+ * 操作发起时的导航代次和会话，沿本页因这次操作跟随的会话替换追到最后一次跟随后的导航代次和会话。
+ * 典型的是冷启动：新会话的第一条消息启动 pi 后会话 id 改变，本页跟随到新 id，这条消息的结果仍属于用户正在看的会话。
+ * 没有跟随时原样返回；用户自己导航到别处不会出现在这里。
+ */
+export function followed(origin: { nav: number; id: string }): { nav: number; id: string } {
+  let at = origin;
+  for (let next = follows.get(at.nav); next; next = follows.get(at.nav)) at = next;
+  return at;
+}
+/** 打开替换后的会话，并记下这次跟随（open 同步地把导航代次加一）。 */
+function follow(to: string): Promise<void> {
+  const before = nav;
+  const opened = open(to);
+  follows.set(before, { nav, id: to });
+  return opened;
+}
 const FOLLOW_WINDOW_MS = 15000;
 /** 控制请求遇到网络错误时，用同一 requestId 重试的最长时间。 */
 const NETWORK_RETRY_MS = 120000;
@@ -74,7 +98,11 @@ function onEvent(id: string, record: Parameters<typeof apply>[1]): void {
   if (result !== "applied") return;
   const event = record.event as any;
   if (event.type === "pane_session_replaced") {
-    if (Date.now() < followUntil && followNav === nav) { followUntil = 0; void open(event.newRef.id); return; }
+    if (Date.now() < followUntil && followNav === nav) {
+      followUntil = 0;
+      if (followCarry) carryDrafts(id, event.newRef.id);
+      void follow(event.newRef.id); return;
+    }
   }
   // 写者退出后不能再查询运行态；先重取快照，避免托管标志更新前发送统计或状态查询。
   if (event.type === "pane_status" && event.readonly === true && state.model.view.hosted) {
@@ -250,16 +278,19 @@ export function outcomeUnknown(error: ApiError): boolean {
 export async function control(command: PaneControlCommand, draft?: DraftNode[], onBody?: (body: { requestId: string }) => void): Promise<ControlOutcome> {
   const state = current.get(); const model = state?.model;
   if (!state || !model) return { ok: false, error: new ApiError(0, "noSession", "没有打开的会话") };
-  const id = state.id; const mine = nav;
+  // 请求始终发往发起时的会话 id（服务端按 requestId 去重）；结果的归属沿本页因这次操作跟随的会话替换更新（followed）。
+  const target = state.id; let id = target; let mine = nav;
+  const here = () => { const at = followed({ nav: mine, id }); mine = at.nav; id = at.id; return nav === mine; };
   const body = { requestId: newId(), expectedEpoch: model.view.cursor.epoch, expectedRevision: model.view.controlRevision ?? 0, command, ...(draft ? { draft } : {}) };
   onBody?.(body);
-  const switching = ["new_session", "fork", "clone"].includes(command.type) || (!model.view.hosted && ["prompt", "steer", "follow_up"].includes(command.type));
-  if (switching) { followUntil = Number.MAX_SAFE_INTEGER; followNav = mine; }
+  const coldStart = !model.view.hosted && ["prompt", "steer", "follow_up"].includes(command.type);
+  const switching = ["new_session", "fork", "clone"].includes(command.type) || coldStart;
+  if (switching) { followUntil = Number.MAX_SAFE_INTEGER; followNav = mine; followCarry = coldStart; }
   const giveUp = Date.now() + NETWORK_RETRY_MS; let warned = false; let delay = 500;
   try {
     for (;;) {
       let result: PaneControlResult;
-      try { result = await api<PaneControlResult>(`/api/sessions/${encodeURIComponent(id)}/control`, body); }
+      try { result = await api<PaneControlResult>(`/api/sessions/${encodeURIComponent(target)}/control`, body); }
       catch (error) {
         // 响应丢失时服务端可能已经执行：用同一 requestId 和同一内容重试，由服务端去重并返回原结果。
         if (!(error instanceof ApiError && (error.code === "network" || error.code === "invalidResponse")) || Date.now() > giveUp) throw error;
@@ -269,10 +300,10 @@ export async function control(command: PaneControlCommand, draft?: DraftNode[], 
       }
       if (result.status === "pending") { await new Promise((r) => setTimeout(r, 1000)); continue; }
       // 用户已经导航到其他会话：结果只返回给调用方，不再修改当前视图。
-      if (nav !== mine) return { ok: true, result };
+      if (!here()) return { ok: true, result };
       if (result.status === "accepted") {
         const next = result.snapshot.ref.id;
-        if (next !== id && current.get()?.id === id) { followUntil = 0; await open(next); }
+        if (next !== id && current.get()?.id === id) { followUntil = 0; if (coldStart) carryDrafts(id, next); await follow(next); }
         else if (current.get()?.id === id && current.get()?.model) {
           const live = current.get()!.model!;
           // 响应中的快照可能落后于已收到的事件；只取更新的 revision 和托管状态。
@@ -291,7 +322,7 @@ export async function control(command: PaneControlCommand, draft?: DraftNode[], 
     let failure = error instanceof ApiError ? error : new ApiError(0, "unknown", String(error));
     if (failure.code === "network" || failure.code === "invalidResponse") failure = new ApiError(0, "network", "网络中断，这次操作可能已经执行。请在连接恢复后查看会话，再决定是否重发");
     // 已导航时保留原错误，供调用方判断这次操作是否可能已经执行。
-    if (nav !== mine) return { ok: false, error: Object.assign(new ApiError(0, "navigated", "已切换到其他会话，原操作未完成，请回到原会话查看"), { cause: failure }) };
+    if (!here()) return { ok: false, error: Object.assign(new ApiError(0, "navigated", "已切换到其他会话，原操作未完成，请回到原会话查看"), { cause: failure }) };
     if (failure.code === "epochChanged") { await reload(); }
     else if (failure.code === "revisionChanged") { await reload(); }
     else if (failure.code === "rpcResultUnknown") { await reload(); }

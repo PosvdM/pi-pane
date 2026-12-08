@@ -7,7 +7,7 @@ import { blobUrl } from "../lib/blobs.ts";
 import { displayQueued, imageIds, isEmpty, normalize, parseSlash, plainText } from "../lib/draft.ts";
 import { checkImages, uploadImage } from "../lib/images.ts";
 import { beginSubmit, clearNotice, finishSubmit } from "../lib/restored.ts";
-import { closeSession, control, current, editorText, navigation, outcomeUnknown, stopRun, type ControlOutcome } from "../lib/session.ts";
+import { closeSession, control, current, editorText, followed, navigation, outcomeUnknown, stopRun, type ControlOutcome } from "../lib/session.ts";
 import type { ModelState } from "../lib/session-model.ts";
 import { useStore } from "../lib/store.ts";
 import { ask, overlay, toast } from "../lib/ui-state.ts";
@@ -298,9 +298,12 @@ export function Composer({ sessionId, model, commands }: { sessionId: string; mo
    */
   async function send(delivery?: "steer" | "follow_up", forced?: "prompt" | "steer" | "follow_up") {
     const el = editor.current; if (!el || busy || blocked) return;
-    // 操作归属：等待期间导航到其他会话后，不再弹确认框或重发到新会话。
-    const owner = navigation();
-    const stale = () => navigation() !== owner || !el.isConnected;
+    // 操作归属：等待期间导航到其他会话后，不再弹确认框或重发到新会话。冷启动时会话 id 改变、本页随之跟随到新会话
+    // （session.ts 的 followed），这条消息仍属于用户正在看的会话：失败时照常提示，草稿放回新会话的输入框。
+    const origin = { nav: navigation(), id: sessionId };
+    const owner = () => followed(origin);
+    const moved = () => owner().nav !== origin.nav;
+    const stale = () => navigation() !== owner().nav || (!moved() && !el.isConnected);
     const nodes = readNodes(el);
     if (isEmpty(nodes)) return;
     setCompletion(null);
@@ -311,8 +314,8 @@ export function Composer({ sessionId, model, commands }: { sessionId: string; mo
     el.innerHTML = ""; el.setAttribute("aria-busy", "true"); refresh(false); drafts.flush();
     setBusy(true);
     let result: { end: "sent" | "failed" | "unknown"; conflict?: boolean } = { end: "unknown" };
-    try { result = await submit(nodes, command, stale, flight.at, delivery, forced); }
-    finally { finishSubmit(localStorage, flight, result.end); el.removeAttribute("aria-busy"); setBusy(false); }
+    try { result = await submit(nodes, command, stale, moved, () => owner().id, flight.at, delivery, forced); }
+    finally { finishSubmit(localStorage, flight, result.end, owner().id); el.removeAttribute("aria-busy"); setBusy(false); }
     if (!result.conflict) return;
     // 用户看到的状态已过期：草稿已放回输入框，按最新状态请用户重新确认，不自动重发。
     const latest = current.get()?.model?.view;
@@ -326,7 +329,7 @@ export function Composer({ sessionId, model, commands }: { sessionId: string; mo
   }
 
   /** 执行一次提交，返回结果：sent、failed（确定没有执行）或 unknown；conflict 表示需要用户重新确认送达方式。 */
-  async function submit(nodes: DraftNode[], command: { name: string; args: string } | null, stale: () => boolean, since: number, delivery?: "steer" | "follow_up", forced?: "prompt" | "steer" | "follow_up"): Promise<{ end: "sent" | "failed" | "unknown"; conflict?: boolean }> {
+  async function submit(nodes: DraftNode[], command: { name: string; args: string } | null, stale: () => boolean, moved: () => boolean, ownerId: () => string, since: number, delivery?: "steer" | "follow_up", forced?: "prompt" | "steer" | "follow_up"): Promise<{ end: "sent" | "failed" | "unknown"; conflict?: boolean }> {
     let viaPrompt = false;
     if (command) {
       const outcome = await slash(command.name, command.args);
@@ -341,7 +344,7 @@ export function Composer({ sessionId, model, commands }: { sessionId: string; mo
     const outcome = await control(type === "prompt" && promptDelivery ? { type, delivery: promptDelivery } : { type }, nodes);
     if (outcome.ok) {
       // 发送成功一条消息即视为用户已处理之前取回的归属不明草稿；等待期间新放回的不受影响。
-      if (!command) clearNotice(localStorage, sessionId, since);
+      if (!command) clearNotice(localStorage, ownerId(), since);
       if (!stale() && outcome.result.status === "accepted" && outcome.result.result?.handled) toast("消息已由扩展处理");
       return { end: "sent" };
     }
@@ -350,6 +353,8 @@ export function Composer({ sessionId, model, commands }: { sessionId: string; mo
     if (outcome.error.code === "unsupportedCommand") { toast(outcome.error.message, "warning"); return { end }; }
     if (outcome.error.code !== "revisionChanged") { toast(outcome.error.message, "error"); return { end }; }
     if (viaPrompt) { toast("会话状态已变化，请确认后重新执行命令", "warning"); return { end }; }
+    // 已跟随到新会话时这个输入框已卸载，不能按新状态重发：消息放回新会话的输入框，由用户重新发送。
+    if (moved()) { toast("会话状态已变化，消息已放回输入框，请确认后重新发送", "warning"); return { end }; }
     return { end, conflict: true };
   }
 

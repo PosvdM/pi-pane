@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { prependDrafts } from "../packages/web/src/lib/draft.ts";
 import {
   ADOPT_SETTLE_MS, FLIGHT_GRACE_MS, FLIGHT_STALE_MS, addNotice, adoptDrafts, attachComposer, batchPrefix, beginSubmit, clearNotice, deliverRestored, draftKey, draftPrefix, encodeId,
-  finishSubmit, flightPrefix, FLIGHT_HELD_RECHECK_MS, legacyDraftKey, legacyLock, loadDraft, loadNotice, noticeKey, recoverFlights, saveDraft, takePending, unsavedSessions, watchOwner,
+  finishSubmit, flightPrefix, FLIGHT_HELD_RECHECK_MS, carryDrafts, legacyDraftKey, legacyLock, loadDraft, loadNotice, noticeKey, recoverFlights, saveDraft, takeCarried, takePending, unsavedSessions, watchOwner,
 } from "../packages/web/src/lib/restored.ts";
 import { tabLock } from "../packages/web/src/lib/tab.ts";
 
@@ -322,6 +322,41 @@ function adopter(storage, sessionId, tabId, initial = [], locks = null) {
   return box;
 }
 const tick = () => new Promise((resolve) => setImmediate(resolve));
+
+test("#42 冷启动换 id：在途提交可以放回跟随后的新会话；登记接续后，新会话输入框挂载时并入原 id 下本页的草稿、待放回记录和提示", () => {
+  const storage = new MemoryStorage(); const locks = fakeLocks();
+  // 本页已跟随到新会话 B：提交时的会话是 A，失败的消息放回 B 的输入框。
+  const b = composer(); const detachB = attachComposer("B", b.handle);
+  const flight = beginSubmit(storage, "A", text("第一条消息"), locks);
+  finishSubmit(storage, flight, "failed", "B");
+  assert.deepEqual(b.received, [[sure(text("第一条消息"))]]);
+  assert.deepEqual(flightKeys(storage, "A"), []); assert.deepEqual(batchKeys(storage, "A"), []);
+  detachB();
+
+  // 拒绝先于替换事件到达：消息已放回 A 的输入框（写入草稿），另有一批待放回记录和归属不明提示留在 A。
+  saveDraft(storage, "A", T1, text("放回 A 的消息"));
+  saveDraft(storage, "A", T2, text("其他标签页的草稿"));
+  deliverRestored(storage, "A", [unsure(text("A 的待放回"))]);
+  addNotice(storage, "A", 1);
+  saveDraft(storage, "C", T1, text("C 已有的草稿"));
+  takeCarried(storage, "C", T1);
+  assert.deepEqual(loadDraft(storage, "A", T1), text("放回 A 的消息"), "没有登记接续时不动");
+  carryDrafts("A", "C"); carryDrafts("A", "A");
+  takeCarried(storage, "C", T1);
+  assert.deepEqual(loadDraft(storage, "C", T1), prependDrafts([text("放回 A 的消息")], text("C 已有的草稿")), "原草稿在前");
+  assert.equal(storage.getItem(draftKey("A", T1)), null);
+  assert.deepEqual(loadDraft(storage, "A", T2), text("其他标签页的草稿"), "只接续本页的草稿");
+  assert.deepEqual(batchKeys(storage, "A"), []); assert.equal(batchKeys(storage, "C").length, 1);
+  assert.equal(loadNotice(storage, "A"), null); assert.equal(loadNotice(storage, "C").count, 1);
+  const c = composer(); const detachC = attachComposer("C", c.handle);
+  takePending(storage, "C");
+  assert.deepEqual(c.received, [[unsure(text("A 的待放回"))]]);
+  detachC();
+  // 登记只用一次。
+  saveDraft(storage, "A", T1, text("之后写的"));
+  takeCarried(storage, "C", T1);
+  assert.deepEqual(loadDraft(storage, "A", T1), text("之后写的"));
+});
 
 test("草稿按标签页分键：每页只读写自己的键，保存直接写入、空草稿删除；会话 id 编码后作前缀，与旧版共用键不会相同", () => {
   const storage = new MemoryStorage();
