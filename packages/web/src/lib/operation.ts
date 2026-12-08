@@ -15,7 +15,8 @@ export interface OpHost {
   /** 显示或更新查询入口（按 key 替换）。 */
   show(entry: OpEntry): void;
   hide(key: string): void;
-  toast(message: string, level?: "error"): void;
+  /** sticky：需要用户处理的提示，不自动消失。 */
+  toast(message: string, level?: "error", sticky?: boolean): void;
 }
 
 /**
@@ -125,7 +126,7 @@ export class Operation {
       case "done":
         this.finish("done");
         if (step.message) this.host.toast(step.message);
-        if (this.textBack) this.host.toast("已送达，请删去输入框里放回的文字");
+        if (this.textBack) this.host.toast("已送达，请删去输入框里放回的文字", undefined, true);
         return;
       case "notRun":
         this.finish("notRun");

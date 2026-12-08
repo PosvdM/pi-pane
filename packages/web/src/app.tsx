@@ -71,7 +71,7 @@ export function App() {
   return (
     <>
       {tab ? <Main /> : <div class="boot-page"><div class="boot-card">正在加载…</div></div>}
-      {/* 普通提示与插件通知同在一列，从横幅下方开始。 */}
+      {/* 普通提示与插件通知同在一列，从横幅和会话视图标题栏的下方开始。 */}
       <div class="toast-column">
         <Toasts />
         {tab && <PluginToasts />}

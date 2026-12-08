@@ -219,7 +219,7 @@ export function queryOp(op: PendingOp): Promise<unknown> { return op.query(); }
 const opHost: OpHost = {
   show: (entry) => pendingOps.set((list) => [...list.filter((a) => a.key !== entry.key), entry]),
   hide: settleOp,
-  toast: (message, level) => toast(message, level),
+  toast: (message, level, sticky) => toast(message, level, sticky),
 };
 /** 新建一次操作；调用方随后调用 run() 发出首次请求。 */
 export function newOperation(options: OpOptions): Operation { return new Operation(options, opHost); }

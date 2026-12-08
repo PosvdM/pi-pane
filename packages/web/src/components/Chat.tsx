@@ -10,6 +10,7 @@ import { findNode, trees } from "../lib/tree.ts";
 import { firstUserText, titleFromText } from "../lib/title.ts";
 import type { TreeNode } from "../lib/types.ts";
 import { Composer } from "./Composer.tsx";
+import { ChatHead } from "./Dialogs.tsx";
 import { DetailsButton, NodePanels, useDetails, useNodePanels } from "./Panels.tsx";
 import { EntryView, MessageView, StreamingBlocks, toolKey, type ToolContext } from "./Message.tsx";
 
@@ -30,7 +31,7 @@ function Header({ details }: { details?: ReturnType<typeof useDetails> }) {
   const stats = state.stats;
   const phase = view.inFlight?.phase ?? "idle";
   return (
-    <div class="chat-head">
+    <ChatHead>
       <div class="title-block">
         <div class="title" data-testid="session-title">{view.state?.sessionName?.trim() || titleFromText(firstUserText(state.model!.entries)) || "新会话"}</div>
         <div class="subtitle" title={view.sessionFile}>{view.cwd}</div>
@@ -52,7 +53,7 @@ function Header({ details }: { details?: ReturnType<typeof useDetails> }) {
         {view.hosted && <button class="chip-btn" onClick={() => void closeSession()} title="停止 pi 进程并关闭会话">关闭</button>}
         {details && <DetailsButton details={details} />}
       </div>
-    </div>
+    </ChatHead>
   );
 }
 

@@ -1,10 +1,10 @@
 // 弹窗：pi 扩展 UI 对话框、项目信任询问、应用内确认、提示消息。
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { api, ApiError, newId } from "../lib/api.ts";
 import { current } from "../lib/session.ts";
 import { useStore } from "../lib/store.ts";
 import { trustChanged } from "../lib/events.ts";
-import { choice, dismissToast, extensionUi, toast, toasts, trustRequests, type DialogRequest } from "../lib/ui-state.ts";
+import { choice, dismissToast, extensionUi, pausableTimer, toast, TOAST_MS, toasts, trustRequests, type DialogRequest, type Toast } from "../lib/ui-state.ts";
 import type { PaneUiAnswerResult } from "../lib/types.ts";
 
 export function Modal({ title, children, onClose, testid, wide }: { title: string; children: any; onClose?: () => void; testid?: string; wide?: boolean }) {
@@ -157,16 +157,51 @@ export function ChoiceView() {
   );
 }
 
+/** 一条提示：普通提示按 TOAST_MS 自动消失，鼠标停在提示上时暂停计时，移开后按剩余时间继续；sticky 的提示只能手动关闭。 */
+function ToastItem({ item }: { item: Toast }) {
+  const timer = useRef<ReturnType<typeof pausableTimer> | null>(null);
+  useEffect(() => {
+    if (item.sticky) return;
+    const countdown = pausableTimer(TOAST_MS[item.level], () => dismissToast(item.id));
+    timer.current = countdown; countdown.resume();
+    return () => countdown.cancel();
+  }, [item.id]);
+  return (
+    <div class={"toast " + item.level} data-testid="toast" data-sticky={item.sticky ? "true" : undefined}
+      onMouseEnter={() => timer.current?.pause()} onMouseLeave={() => timer.current?.resume()}>
+      <span class="plain-text">{item.text}</span>
+      <button class="icon-btn" aria-label="关闭" onClick={() => dismissToast(item.id)}>✕</button>
+    </div>
+  );
+}
+
 export function Toasts() {
   const list = useStore(toasts);
   return (
     <div class="toasts" aria-live="polite">
-      {list.map((t) => (
-        <div key={t.id} class={"toast " + t.level} data-testid="toast">
-          <span class="plain-text">{t.text}</span>
-          <button class="icon-btn" aria-label="关闭" onClick={() => dismissToast(t.id)}>✕</button>
-        </div>
-      ))}
+      {list.map((t) => <ToastItem key={t.id} item={t} />)}
     </div>
   );
+}
+
+/** 最近一次写入 --head-bottom 的标题栏；卸载时只由它清除，避免新标题栏挂载后被旧标题栏的清理覆盖。 */
+let anchorOwner: Element | null = null;
+/**
+ * 会话视图的标题栏（主会话和插件会话共用）。标题栏底边的位置写入 --head-bottom，右上角的提示列从标题栏下方开始，
+ * 不遮住标题栏右侧的按钮。标题栏自身或所在视图改变尺寸（窗口缩放、横幅增减）以及主区域增减子元素（如断线提示）时重新计算。
+ */
+export function ChatHead({ children }: { children: any }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const el = ref.current; if (!el) return;
+    const root = document.documentElement.style;
+    const place = () => { anchorOwner = el; root.setProperty("--head-bottom", `${Math.round(el.getBoundingClientRect().bottom)}px`); };
+    const resized = new ResizeObserver(place);
+    resized.observe(el); if (el.parentElement) resized.observe(el.parentElement); resized.observe(document.body);
+    const main = el.closest(".main"); const added = new MutationObserver(place);
+    if (main) added.observe(main, { childList: true });
+    place();
+    return () => { resized.disconnect(); added.disconnect(); if (anchorOwner === el) { anchorOwner = null; root.removeProperty("--head-bottom"); } };
+  }, []);
+  return <div class="chat-head" ref={ref}>{children}</div>;
 }

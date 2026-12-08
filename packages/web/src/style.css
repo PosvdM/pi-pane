@@ -191,7 +191,8 @@ a { color: var(--accent); }
 .kv th { text-align: left; color: var(--muted); font-weight: normal; padding: 3px 12px 3px 0; white-space: nowrap; vertical-align: top; }
 .kv td { overflow-wrap: anywhere; }
 .select { user-select: all; word-break: break-all; }
-.toast-column { position: fixed; top: calc(var(--banners-h, 0px) + 12px); right: 12px; display: flex; flex-direction: column; gap: 8px; z-index: 40; max-width: 380px; pointer-events: none; }
+/* 提示列从横幅和会话视图标题栏的下方开始（--head-bottom 见 Dialogs.tsx 的 ChatHead），不遮住标题栏右侧的按钮。 */
+.toast-column { position: fixed; top: max(calc(var(--banners-h, 0px) + 12px), calc(var(--head-bottom, 0px) + 8px)); right: 12px; display: flex; flex-direction: column; gap: 8px; z-index: 40; max-width: 380px; pointer-events: none; }
 .toasts { display: flex; flex-direction: column; gap: 8px; pointer-events: auto; }
 .toast { display: flex; gap: 8px; align-items: flex-start; background: var(--panel); border: 1px solid var(--line); border-left: 4px solid var(--accent); border-radius: 6px; padding: 8px 10px; box-shadow: 0 4px 14px rgba(0,0,0,.12); font-size: 13px; }
 .toast.warning { border-left-color: var(--warn); }
