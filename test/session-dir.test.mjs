@@ -5,6 +5,7 @@ import { spawn } from "node:child_process";
 import { mkdir, readdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { homedir } from "node:os";
+import { fileURLToPath } from "node:url";
 import { PiStore, defaultSessionDir, expandPiPath, fileKey, piHomeDir } from "../packages/server/dist/store.js";
 import { isWin, piFixture, providerPath, until } from "./fixtures/helpers.mjs";
 import { startServer, open, control, snapshot, request } from "./fixtures/client.mjs";
@@ -43,6 +44,7 @@ async function piCliSessionDir(fixture, env) {
 function withoutSessionDir(fixture) {
   const env = { ...fixture.env }; delete env.PI_CODING_AGENT_SESSION_DIR; return env;
 }
+const commandPath = fileURLToPath(new URL("./fixtures/session-commands.ts", import.meta.url));
 
 test("未配置会话目录时，pi-pane 新会话与 pi CLI 新会话都在按 cwd 编码的子目录", { timeout: 120000 }, async () => {
   const fixture = await piFixture(reply); const env = withoutSessionDir(fixture); let server;
@@ -111,6 +113,59 @@ test("会话根目录里的旧会话仍能列出、打开、继续写入，fork 
     const forked = await open(server, fixture, { sessionFile: legacy, fork: true });
     assert.equal(fileKey(path.dirname(forked.sessionFile)), fileKey(defaultSessionDir(fixture.agentDir, fixture.cwd)));
     assert.match(JSON.stringify(forked.entries), /继续/);
+  } finally { await server?.close(); await fixture.cleanup(); }
+});
+
+// pi 1.5–1.7 在进程内切换后把新会话建在目标文件所在的目录，1.8 沿用拉起时的 --session-dir；
+// pane 在每次就绪时把新建目录改为按当前 cwd 算出的目录，各版本一致。
+test("扩展在进程内切换到另一项目的会话后，/new 建的会话写入该项目的会话目录并能列出", { timeout: 300000 }, async () => {
+  const fixture = await piFixture(reply); const env = withoutSessionDir(fixture); let server;
+  try {
+    const other = path.join(fixture.root, "cwd-b"); await mkdir(other, { recursive: true });
+    await writeFile(path.join(fixture.agentDir, "trust.json"), JSON.stringify({ [fixture.cwd]: true, [other]: true }));
+    const cases = [
+      // 源项目的专用目录不在全局扫描范围内；修复前 /new 的会话写进这里，按两个项目都列不出来。
+      { name: "源项目有专用目录，目标项目用默认目录", source: path.join(fixture.root, "a-sessions"), target: undefined },
+      { name: "源项目用默认目录，目标项目有专用目录", source: undefined, target: path.join(fixture.root, "b-sessions") },
+      // 目标文件不在目标项目的会话目录（如修复前被写错位置的会话）：1.5–1.7 原本也会把新会话建在文件所在的目录。
+      { name: "目标文件位于源项目的专用目录", source: path.join(fixture.root, "a-sessions"), target: undefined, fileInSource: true },
+    ];
+    for (const [index, item] of cases.entries()) {
+      for (const [cwd, sessionDir] of [[fixture.cwd, item.source], [other, item.target]]) {
+        await mkdir(path.join(cwd, ".pi"), { recursive: true });
+        await writeFile(path.join(cwd, ".pi", "settings.json"), JSON.stringify(sessionDir ? { sessionDir } : {}));
+      }
+      const store = new PiStore(fixture.install, fixture.agentDir, path.join(fixture.root, "tmp"), env);
+      const targetDir = await store.sessionDir(other); await mkdir(targetDir, { recursive: true });
+      const fileDir = item.fileInSource ? await store.sessionDir(fixture.cwd) : targetDir; await mkdir(fileDir, { recursive: true });
+      const targetId = `switch-target-${index}`; const targetFile = path.join(fileDir, `2026-01-01T00-00-00-000Z_${targetId}.jsonl`);
+      await writeFile(targetFile, JSON.stringify({ type: "session", version: 3, id: targetId, cwd: other, timestamp: new Date().toISOString() }) + "\n");
+      await utimes(targetFile, new Date(0), new Date(0));
+      server = await startServer(fixture, { env, extraExtensions: [providerPath, commandPath] });
+      const initial = await open(server, fixture);
+      assert.equal(fileKey(path.dirname(initial.sessionFile)), fileKey(await store.sessionDir(fixture.cwd)), item.name);
+      const switched = await control(server, initial, { type: "prompt", message: "/pane-test-resume " + targetFile }); assert.equal(switched.code, 200, JSON.stringify(switched));
+      const target = await until(async () => { const s = await snapshot(server, targetId); return s.readonly === false && s; }, 20000);
+      assert.equal(fileKey(target.cwd), fileKey(other), item.name);
+      const record = server.sessions.records.get(targetId);
+      const created = await control(server, target, { type: "new_session" }); assert.equal(created.code, 200, JSON.stringify(created));
+      await until(() => record.id !== targetId && record.handle?.acceptingInput, 20000);
+      assert.equal(fileKey(path.dirname(record.file)), fileKey(targetDir), `${item.name}：${record.file}`);
+      // 发一条消息让 pi 写出会话文件，再确认文件位置和列表。
+      const fresh = await snapshot(server, record.id);
+      const sent = await control(server, fresh, { type: "prompt", message: item.name }); assert.equal(sent.code, 200, JSON.stringify(sent));
+      const done = await until(async () => { const s = await snapshot(server, record.id); return s.status === "idle" && s.entries.filter((e) => e.type === "message").length >= 2 && s; }, 20000);
+      assert.equal(fileKey(path.dirname(done.sessionFile)), fileKey(targetDir), item.name); assert.match(await readFile(done.sessionFile, "utf8"), new RegExp(item.name));
+      await control(server, done, { type: "close" });
+      await server.close(); server = undefined;
+      // 重启后列出：目标项目不在已知项目里，专用目录也要能被找到时先打开一次目标项目。
+      server = await startServer(fixture, { env });
+      await open(server, { ...fixture, cwd: other });
+      const rows = (await request(server, "/api/sessions")).value.sessions;
+      const row = rows.find((candidate) => fileKey(candidate.sessionFile) === fileKey(done.sessionFile));
+      assert.ok(row, `${item.name}：列表中没有 ${done.sessionFile}`); assert.equal(fileKey(row.cwd), fileKey(other), item.name);
+      await server.close(); server = undefined;
+    }
   } finally { await server?.close(); await fixture.cleanup(); }
 });
 

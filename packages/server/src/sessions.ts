@@ -67,7 +67,7 @@ export class Sessions {
     // 与固定 hostkit 的 StopOptions 默认值一致；clear_queue 2 秒，保存清出的草稿 2 秒（CLEARED_SAVE_TIMEOUT_MS），身份核查及清理另留 5 秒。
     this.closeTimeoutMs = duration(Math.ceil(waits.reduce((sum, ms) => sum + ms, 7000 + CLEARED_SAVE_TIMEOUT_MS)), 27000);
     this.ledger = new RequestLedger(Date.now, duration(options.rpcTimeoutMs, 30000));
-    this.driver = new RpcSubprocessDriver(broker, { ...options, onTrust: (cwd) => trust.request(cwd) });
+    this.driver = new RpcSubprocessDriver(broker, { ...options, onTrust: (cwd) => trust.request(cwd), sessionDirFor: (cwd) => store.sessionDir(cwd) });
     this.timer = setInterval(() => { void this.reclaim().catch(() => {}); }, 10000); this.timer.unref();
   }
   get inflight() { return this.broker.inflight; }
@@ -99,7 +99,7 @@ export class Sessions {
   }
   setBridgeUrl(url: string): void {
     this.options.bridgeUrl = url;
-    this.driver = new RpcSubprocessDriver(this.broker, { ...this.options, onTrust: (cwd) => this.trust.request(cwd) });
+    this.driver = new RpcSubprocessDriver(this.broker, { ...this.options, onTrust: (cwd) => this.trust.request(cwd), sessionDirFor: (cwd) => this.store.sessionDir(cwd) });
   }
   async reextractBlobs(): Promise<void> {
     for (const session of this.records.values()) this.assets.detach((await readSession(session.file)).entries);
