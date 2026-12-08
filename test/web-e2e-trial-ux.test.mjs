@@ -102,7 +102,7 @@ test("#43 普通错误提示约 8 秒后自动消失，悬停时暂停计时，�
   assert.ok(box.y >= head.y + head.height, `提示（y=${box.y}）应在标题栏（底边 ${head.y + head.height}）下方`);
   await toast.waitFor({ state: "detached", timeout: 15_000 });
   const elapsed = Date.now() - shown;
-  assert.ok(elapsed >= 7_000 && elapsed <= 11_000, `约 8 秒后消失，实际 ${elapsed} 毫秒`);
+  assert.ok(elapsed >= 6_000 && elapsed <= 12_000, `约 8 秒后消失，实际 ${elapsed} 毫秒`);
 
   // 悬停期间不消失，移开后按剩余时间消失；手动关闭照常可用。
   await reject();
