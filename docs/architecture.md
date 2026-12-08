@@ -22,8 +22,8 @@ pi-pane 是 pi 的轻量 Web 界面。服务端为每个打开的主会话拉起
 - pi 未测过时 pi-pane 照常运行，终端打一行警告，浏览器顶部显示一条常驻横幅，写明 pi 版本和“未测过”。横幅的 `source` 为 `pane`（插件 id 的保留名）、`id` 为 `pi-version`，经连接和重连时的 `banners` 帧送到浏览器，内容变化时推 `banner` 帧，界面上的来源标为 pi-pane。插件横幅多时它也不被折叠（见 [plugin-api.md 的“横幅”](plugin-api.md#横幅)）。它不持久化，每次启动按当时的 pi 重新判断。
 - 未测过时还调用 hostkit 的 `checkPiRules`，用 hostkit 的差分测试向量当场比对这个 pi 的路径规则和参数解析。核对可能要等子进程，所以在 `locatePi` 之后放到后台进行，不推迟取实例锁、恢复会话和监听端口。核对结束前，横幅和终端警告写明正在核对；结束后服务端替换横幅，推给已登录的浏览器。结果不是 `ok`（`mismatch` 或 `unverifiable`，核对抛错也按 `unverifiable` 处理）时，横幅标题加上一句“会话写锁依赖的参数解析可能和这个版本的 pi 不一致”，展开后列出前 5 项不一致的内容，终端补打一行同样内容的警告。pi-pane 不因此拒绝运行。已测过的版本不做这项核对。启动在核对开始后失败（如实例锁已被占用）时，hostkit 没有取消核对的接口，核对在后台跑完，结果直接丢弃；服务端关闭后才结束的核对也不再更新横幅。
 - 定位用 hostkit 的 `locatePi`：先看 `~/.pi/pane/config.json` 的 `piPath`（pi 包目录或 `cli.js` 的路径），再看 pi 官方安装脚本（`install.sh`、`install.ps1`）的安装目录（默认 `~/.pi/agent/install`，由其中的 `current-version` 指定当前版本），最后看全局 npm 根目录（`npm root -g`）下的 `@earendil-works/pi-coding-agent`。查找顺序、版本检查和 Windows 上调用 `npm` 的方式以 [pi-hostkit 设计文档的“定位 pi”](https://github.com/PosvdM/pi-hostkit/blob/main/docs/design.md#定位-pi)为准。
-- 入口是 `package.json` 的 `bin.pi`（1.5.x 到 1.7.x 中为 `dist/bundle/cli.js`）。pi 不支持或找不到 pi 时，pi-pane 拒绝启动，在终端说明原因（版本过低、预发布版或无法识别的版本号）。
-- pi 1.5.0 到 1.7.0 都要求 Node.js 22.19 及以上（`package.json` 的 `engines`），pi-pane 自己要求 Node.js 24 及以上，用同一个 Node.js（`process.execPath`）运行 pi。
+- 入口是 `package.json` 的 `bin.pi`（1.5.x 到 1.8.x 中为 `dist/bundle/cli.js`）。pi 不支持或找不到 pi 时，pi-pane 拒绝启动，在终端说明原因（版本过低、预发布版或无法识别的版本号）。
+- pi 1.5.0 到 1.8.0 都要求 Node.js 22.19 及以上（`package.json` 的 `engines`），pi-pane 自己要求 Node.js 24 及以上，用同一个 Node.js（`process.execPath`）运行 pi。
 
 ## 组件
 
@@ -125,7 +125,7 @@ node <pi>/dist/bundle/cli.js --mode rpc
   - `PI_CODING_AGENT_DIR` 是相对路径时，pi 按自己的工作目录解析，pi-pane 同样按会话的 `cwd` 解析（`PiStore.agentDirFor(cwd)`），用它读取全局设置和计算默认会话目录。不针对某个项目的列表根目录按 pi-pane 进程的工作目录解析。
   - 设置文件按 pi 的 `SettingsManager` 读取：不存在或为零字节时是空设置；读取或解析出错、内容不是对象时只舍弃出错的那一层并打印警告，列表和打开请求不因此失败。合并时只跳过项目设置里没有写的 `sessionDir`；写成 `null` 或空字符串也覆盖全局设置，结果是使用默认目录。
   - 不用 pi 导出的 `SettingsManager.create()` 读取：它读取已有的设置文件时加锁文件。
-- 都没有配置时，与 pi 一样按 `cwd` 分目录：`<agent 目录>/sessions/--<编码后的 cwd>--/`，编码去掉开头的一个路径分隔符，再把 `/`、`\`、`:` 换成 `-`，例如 `D:\Harness\Pi` 对应 `--D--Harness-Pi--`。pi 没有从包入口导出这个规则，`store.ts` 的 `defaultSessionDir()` 按 pi `dist/core/session-manager.js` 的 `getDefaultSessionDirPath()` 实现（1.5.0–1.7.0 相同），`test/session-dir.test.mjs` 用 pi CLI 新建会话对照，pi 改变规则时该测试失败。
+- 都没有配置时，与 pi 一样按 `cwd` 分目录：`<agent 目录>/sessions/--<编码后的 cwd>--/`，编码去掉开头的一个路径分隔符，再把 `/`、`\`、`:` 换成 `-`，例如 `D:\Harness\Pi` 对应 `--D--Harness-Pi--`。pi 没有从包入口导出这个规则，`store.ts` 的 `defaultSessionDir()` 按 pi `dist/core/session-manager.js` 的 `getDefaultSessionDirPath()` 实现（1.5.0–1.8.0 相同），`test/session-dir.test.mjs` 用 pi CLI 新建会话对照，pi 改变规则时该测试失败。
 - 新建会话、fork 和拉起 pi 时传给 `--session-dir` 的都是 `PiStore.sessionDir(cwd)` 的结果，终端 pi 在同一 `cwd` 下的 `/resume`、`--continue` 能找到 pi-pane 建的会话，pi 内的 `/new` 也写入同一目录。
 - 列表读取根目录（未配置时为 `<agent 目录>/sessions/`）本身和它的各个子目录，直接放在根目录里的会话文件也能列出和打开，托管时继续写原文件，pi-pane 不移动它们。
 - 项目的 `.pi/settings.json` 中的 `sessionDir` pi 在信任判断之前就读取（依据：pi `docs/configuration.md`）。pi-pane 对已知的项目目录（打开过或新建过会话的 `cwd`）另外读取这个设置，把那里的会话一并列出。
