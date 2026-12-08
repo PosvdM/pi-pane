@@ -8,7 +8,7 @@ import { acquireSessionWriterLock, currentProcessIdentity, isSessionWriterLock, 
 import { RpcSubprocessDriver } from "../packages/server/dist/driver.js";
 import { fileKey } from "../packages/server/dist/store.js";
 import { piFixture, providerPath, until, containment } from "./fixtures/helpers.mjs";
-import { startServer, pair, open, control, snapshot } from "./fixtures/client.mjs";
+import { startServer, open, control, snapshot } from "./fixtures/client.mjs";
 
 for (const switching of [false, true]) test(`不完整恢复报告在${switching ? "目标切换" : "首次拉起"}保留旧身份、锁和错误`, { timeout: 45000 }, async () => {
   const f = await piFixture({ fallback: { segments: [{ type: "text", text: "完成" }] } });
@@ -40,21 +40,21 @@ for (const switching of [false, true]) test(`不完整恢复报告在${switching
   const server = await startServer(f, { extraExtensions: [providerPath, fileURLToPath(new URL("./fixtures/session-commands.ts", import.meta.url))] });
   server.sessions.driver = new RpcSubprocessDriver(server.broker, server.sessions.options, acquireWithFault);
   try {
-    const token = await pair(server); const initial = await open(server, token, f, switching ? {} : { sessionFile: target });
+    const initial = await open(server, f, switching ? {} : { sessionFile: target });
     let state = initial;
     if (switching) {
-      const first = await control(server, token, initial, { type: "prompt", message: "原会话" }); assert.equal(first.code, 200, JSON.stringify(first));
-      state = await until(async () => { const s = await snapshot(server, token, first.value.snapshot.ref.id); return s.status === "idle" && s; });
+      const first = await control(server, initial, { type: "prompt", message: "原会话" }); assert.equal(first.code, 200, JSON.stringify(first));
+      state = await until(async () => { const s = await snapshot(server, first.value.snapshot.ref.id); return s.status === "idle" && s; });
     }
-    const result = await control(server, token, state, { type: "prompt", message: switching ? "/pane-test-resume " + target : "禁止拉起" });
+    const result = await control(server, state, { type: "prompt", message: switching ? "/pane-test-resume " + target : "禁止拉起" });
     if (switching) { assert.equal(result.code, 200, JSON.stringify(result)); assert.equal(result.value.snapshot.sessionFile, state.sessionFile); }
     else { assert.equal(result.code, 503); assert.equal(result.value.error, "stopIncomplete"); }
     const held = await probeSessionWriterLock(target); assert.equal(held.held, true); assert.equal(held.record.state, "stopping"); assert.deepEqual(held.record.writer, oldWriter);
     const next = await acquireSessionWriterLock(target, { app: "pi-agora", identity: currentProcessIdentity("next-host") }); assert.equal(isSessionWriterLock(next), false, "不完整恢复不能放入第二个写者");
     const diagnostics = (await readdir(path.join(f.root, "pane/recovery"))).filter(name => name.endsWith(".json")); assert.equal(diagnostics.length, 1);
     const saved = JSON.parse(await readFile(path.join(f.root, "pane/recovery", diagnostics[0]), "utf8")); assert.deepEqual(saved.previous.writer, oldWriter); assert.match(saved.error, /保留写锁/); assert.ok(saved.reports[0].steps.some(step => step.step === "snapshot" && !step.ok)); assert.equal(await isSameProcess(oldWriter), "gone");
-    const retry = await open(server, token, f, { sessionFile: target });
-    const denied = await control(server, token, retry, { type: "prompt", message: "仍须阻止" }); assert.equal(denied.code, 503); assert.equal(denied.value.error, "stopIncomplete");
+    const retry = await open(server, f, { sessionFile: target });
+    const denied = await control(server, retry, { type: "prompt", message: "仍须阻止" }); assert.equal(denied.code, 503); assert.equal(denied.value.error, "stopIncomplete");
     assert.equal((await probeSessionWriterLock(target)).record.state, "stopping");
     await assert.rejects(server.close(), AggregateError);
   } finally { await server.close().catch(() => {}); await server.lock.release(); await oldProcess.stop({ abortTimeoutMs: 100, graceMs: 100, termGraceMs: 100 }); await f.cleanup(); }

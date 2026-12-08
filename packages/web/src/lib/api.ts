@@ -1,4 +1,4 @@
-// HTTP 接口调用：所有请求带 Authorization 头；401 交给鉴权模块处理。
+// HTTP 接口调用：错误响应转为 ApiError。
 import type { PaneErrorBody } from "./types.ts";
 
 // 不用参数属性：Node.js 只去掉类型就能运行本文件，单测可以直接导入依赖它的模块。
@@ -7,17 +7,9 @@ export class ApiError extends Error {
   constructor(status: number, code: string, message: string, body?: PaneErrorBody) { super(message); this.status = status; this.code = code; this.body = body; }
 }
 
-let credential: string | null = null;
-let onUnauthorized: (body?: PaneErrorBody) => void = () => {};
-
-export function setCredential(value: string | null): void { credential = value; }
-export function getCredential(): string | null { return credential; }
-export function setUnauthorizedHandler(handler: (body?: PaneErrorBody) => void): void { onUnauthorized = handler; }
-
 async function failure(response: Response): Promise<ApiError> {
   let body: PaneErrorBody | undefined;
   try { body = await response.json(); } catch { /* 非 JSON 错误体按状态码处理。 */ }
-  if (response.status === 401) onUnauthorized(body);
   return new ApiError(response.status, body?.error ?? "httpError", body?.message ?? `请求失败（HTTP ${response.status}）`, body);
 }
 
@@ -28,10 +20,8 @@ function networkError(signal?: AbortSignal | null): ApiError {
 }
 
 export async function request(path: string, init: RequestInit = {}): Promise<Response> {
-  const headers = new Headers(init.headers);
-  if (credential) headers.set("Authorization", "Bearer " + credential);
   let response: Response;
-  try { response = await fetch(path, { ...init, headers, cache: "no-store" }); }
+  try { response = await fetch(path, { ...init, cache: "no-store" }); }
   catch { throw networkError(init.signal); }
   if (!response.ok) throw await failure(response);
   return response;

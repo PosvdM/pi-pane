@@ -2,11 +2,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { fromSnapshot, apply, prependHistory, keepLoadedHistory } from "../packages/web/src/lib/session-model.ts";
 import { normalize, plainText, prependDrafts, displayQueued, parseSlash, isEmpty, imageIds } from "../packages/web/src/lib/draft.ts";
-import { canonicalize, JcsError } from "../packages/web/src/lib/jcs.ts";
 import { SourceTree, TreePins, MAX_OPEN_NODE_IDS, isHot, childrenAcross, hiddenChildren, missingParents, orphanHistory, unassigned } from "../packages/web/src/lib/tree-state.ts";
 import { addNotificationTo, clampSidebar, sortBanners, splitActions, visibleBanners } from "../packages/web/src/lib/plugin-state.ts";
 import { SessionModel } from "../packages/server/dist/model.js";
-import { NUMBER_VECTORS, hexToDouble, SAMPLE_INPUT, SAMPLE_OUTPUT, SORT_INPUT, SORT_EXPECTED_OUTPUT } from "./fixtures/jcs-vectors.mjs";
 
 const ref = { source: "pane", id: "测试会话" };
 const text = value => ({ type: "text", text: value });
@@ -154,22 +152,6 @@ test("队列图片标记与斜杠命令解析", () => {
   assert.deepEqual(parseSlash([text("  /model  "), text("provider/model\n参数  ")]), { name: "model", args: "provider/model\n参数" });
   assert.deepEqual(parseSlash([text("/help")]), { name: "help", args: "" });
   for (const value of [[], [text("普通文本")], [text("/")], [text("//help")], [text("/help"), image("a")]]) assert.equal(parseSlash(value), null);
-});
-
-test("JCS 符合 RFC 8785 附录 B 数字、转义及 UTF-16 排序向量", () => {
-  for (const [hex, expected] of NUMBER_VECTORS) {
-    if (expected === null) assert.throws(() => canonicalize(hexToDouble(hex)), JcsError, hex);
-    else assert.equal(canonicalize(hexToDouble(hex)), expected, hex);
-  }
-  assert.equal(canonicalize(JSON.parse(SAMPLE_INPUT)), SAMPLE_OUTPUT);
-  assert.equal(canonicalize(JSON.parse(SORT_INPUT)), SORT_EXPECTED_OUTPUT);
-  assert.equal(canonicalize(-0), "0", "RFC 8785 将负零规范化为零");
-});
-
-test("JCS 拒绝非有限数、孤立代理项及不可表示的 JSON 输入", () => {
-  for (const value of [NaN, Infinity, -Infinity, "\ud800", "\udc00", { "\ud800": 1 }, { x: "\udc00" }, undefined, 1n, () => 1, { x: undefined }, new Date()]) {
-    assert.throws(() => canonicalize(value), JcsError);
-  }
 });
 
 test("会话树按修订号合并订阅、分页与删除，冷节点只在父节点已完整加载时显示", () => {

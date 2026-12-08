@@ -13,13 +13,13 @@ const say = { fallback: { segments: [{ type: "text", text: "好的" }] } };
 const value = (page) => editor(page).inputValue();
 
 /**
- * 关闭当前标签页、新开一个配对好的标签页。关闭的页面来不及处理在途请求的结果；新标签页有新的 tabId，
+ * 关闭当前标签页、新开一个标签页。关闭的页面来不及处理在途请求的结果；新标签页有新的 tabId，
  * 只能从 localStorage 里的在途记录取回原文。
  */
 async function reopenTab(s) {
   const fresh = observePage(await s.context.newPage()); s.pages.push(fresh); fresh.setDefaultTimeout(15_000);
   await s.page.close();
-  await fresh.goto(`${s.server.origin}/#code=${s.server.auth.issuePairCode()}`);
+  await fresh.goto(s.server.origin + "/");
   await byId(fresh, "sidebar").waitFor();
   s.page = fresh;
   return fresh;

@@ -4,7 +4,7 @@ import http from "node:http";
 import { WebSocket } from "ws";
 import { acquireInstanceLock } from "pi-hostkit";
 import { piFixture } from "./fixtures/helpers.mjs";
-import { startServer, pair, request } from "./fixtures/client.mjs";
+import { startServer, request } from "./fixtures/client.mjs";
 
 function gate() {
   let release;
@@ -16,15 +16,14 @@ async function within(promise, ms = 6500) {
   try { return await Promise.race([promise, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("网络测试等待超时")), ms); })]); }
   finally { clearTimeout(timer); }
 }
-function connect(server, ticket) {
+function connect(server) {
   const ws = new WebSocket(server.origin.replace("http:", "ws:") + "/ws", { origin: server.origin, handshakeTimeout: 2000 });
   let finish; const outcome = new Promise(resolve => { finish = resolve; });
   const closed = new Promise(resolve => ws.once("close", resolve));
   ws.on("error", () => finish("rejected"));
   ws.on("unexpected-response", (_, response) => { response.resume(); finish(response.statusCode); ws.terminate(); });
   ws.on("close", () => finish("closed"));
-  ws.on("open", () => ws.send(JSON.stringify({ type: "auth", ticket })));
-  ws.on("message", raw => { if (JSON.parse(raw.toString()).type === "banners") finish("authed"); });
+  ws.on("message", raw => { if (JSON.parse(raw.toString()).type === "banners") finish("opened"); });
   return { ws, outcome, closed };
 }
 async function assertReleased(server, home) {
@@ -36,15 +35,13 @@ async function assertReleased(server, home) {
   await lock.release();
 }
 
-test("关闭等待健康在途工作时拒绝 ticket 与重连，正常释放实例锁", { timeout: 15000 }, async () => {
+test("关闭等待健康在途工作时拒绝新请求与重连，正常释放实例锁", { timeout: 15000 }, async () => {
   const f = await piFixture(); const server = await startServer(f); const work = gate(); let connection; let closing;
   try {
-    const token = await pair(server);
-    const ticket = (await request(server, token, "/api/ws-ticket", {})).value.ticket;
     const accepted = server.sessions.inflight.run("test.healthy-work", () => work.promise);
     closing = server.close().then(() => undefined, error => error);
-    const issued = await request(server, token, "/api/ws-ticket", {});
-    connection = connect(server, issued.value.ticket ?? ticket);
+    const issued = await request(server, "/api/tree/snapshot", {});
+    connection = connect(server);
     const outcome = await within(connection.outcome);
     work.release(); await accepted;
     const error = await within(closing);
@@ -61,46 +58,44 @@ for (const phase of ["before-handshake", "after-handshake"]) test(`关闭终结�
   const f = await piFixture(); const server = await startServer(f); const work = gate(); const entered = gate(); let deliver; let connection; let closing;
   const upgrade = server.wss.handleUpgrade.bind(server.wss);
   try {
-    const token = await pair(server); const ticket = (await request(server, token, "/api/ws-ticket", {})).value.ticket;
     const accepted = server.sessions.inflight.run("test.healthy-work", () => work.promise);
     server.wss.handleUpgrade = (req, socket, head, callback) => {
       if (phase === "before-handshake") { deliver = () => upgrade(req, socket, head, callback); entered.release(); }
       else upgrade(req, socket, head, ws => { deliver = () => callback(ws); entered.release(); });
     };
-    connection = connect(server, ticket); await within(entered.promise);
+    connection = connect(server); await within(entered.promise);
     closing = server.close().then(() => undefined, error => error);
     deliver(); deliver = undefined;
     const outcome = await within(connection.outcome);
     work.release(); await accepted;
     assert.equal(await within(closing), undefined, "迟到 upgrade 不能妨碍健康关闭");
-    assert.notEqual(outcome, "authed"); await within(connection.closed);
+    assert.notEqual(outcome, "opened"); await within(connection.closed);
     await assertReleased(server, f.root + "/pane");
-    assert.equal(server.auth.redeemTicket(ticket), token, "迟到连接不能兑换 ticket");
   } finally {
     work.release(); connection?.ws.terminate(); deliver?.(); await closing; await server.close().catch(() => {}); await server.lock.release(); await f.cleanup();
   }
 });
 
-for (const kind of ["pair", "upload"]) test(`关闭前进入的 ${kind} 请求在读完请求体后复查门禁`, { timeout: 15000 }, async () => {
+for (const kind of ["open", "upload"]) test(`关闭前进入的 ${kind} 请求在读完请求体后复查门禁`, { timeout: 15000 }, async () => {
   const f = await piFixture(); const server = await startServer(f); const work = gate(); const entered = gate(); let closing; let req;
   try {
-    const token = await pair(server); const code = server.auth.issuePairCode(); let uploads = 0;
+    let uploads = 0; let opens = 0;
     server.assets.upload = () => { uploads++; throw new Error("关闭后不能上传"); };
+    server.sessions.open = () => { opens++; throw new Error("关闭后不能打开会话"); };
     const accepted = server.sessions.inflight.run("test.healthy-work", () => work.promise);
-    const body = kind === "pair" ? JSON.stringify({ code }) :
+    const body = kind === "open" ? JSON.stringify({ requestId: "shutdown-open", cwd: f.cwd }) :
       '--boundary\r\nContent-Disposition: form-data; name="image"; filename="image.png"\r\nContent-Type: image/png\r\n\r\nimage\r\n' +
       '--boundary\r\nContent-Disposition: form-data; name="thumb"; filename="thumb.png"\r\nContent-Type: image/png\r\n\r\nthumb\r\n--boundary--\r\n';
     server.http.once("request", incoming => incoming.once("data", () => entered.release()));
     const response = new Promise((resolve, reject) => {
-      req = http.request(server.origin + (kind === "pair" ? "/api/auth/pair" : "/api/assets"), {
-        method: "POST", headers: { Authorization: "Bearer " + token, "X-Request-Id": "shutdown-upload", "Content-Type": kind === "pair" ? "application/json" : "multipart/form-data; boundary=boundary" },
+      req = http.request(server.origin + (kind === "open" ? "/api/sessions/open" : "/api/assets"), {
+        method: "POST", headers: { "X-Request-Id": "shutdown-upload", "Content-Type": kind === "open" ? "application/json" : "multipart/form-data; boundary=boundary" },
       }, res => { const chunks = []; res.on("data", chunk => chunks.push(chunk)); res.on("end", () => resolve({ code: res.statusCode, value: JSON.parse(Buffer.concat(chunks).toString()) })); });
       req.on("error", reject); req.write(body.slice(0, -1));
     });
     await within(entered.promise); closing = server.close(); req.end(body.slice(-1));
     const result = await within(response);
-    assert.equal(result.code, 503); assert.equal(result.value.error, "serverStopping"); assert.equal(uploads, 0);
-    if (kind === "pair") assert.ok(server.auth.pair(code).credential, "迟到请求未消费配对码");
+    assert.equal(result.code, 503); assert.equal(result.value.error, "serverStopping"); assert.equal(uploads, 0); assert.equal(opens, 0);
     work.release(); await accepted; await closing; await assertReleased(server, f.root + "/pane");
   } finally { work.release(); req?.destroy(); await closing?.catch(() => {}); await server.close().catch(() => {}); await server.lock.release(); await f.cleanup(); }
 });
@@ -108,11 +103,10 @@ for (const kind of ["pair", "upload"]) test(`关闭前进入的 ${kind} 请求�
 test("关闭期间仅保留实例探测，其他 HTTP 入口统一返回 serverStopping", { timeout: 15000 }, async () => {
   const f = await piFixture(); const server = await startServer(f); const work = gate(); let closing;
   try {
-    const token = await pair(server); const accepted = server.sessions.inflight.run("test.healthy-work", () => work.promise);
+    const accepted = server.sessions.inflight.run("test.healthy-work", () => work.promise);
     closing = server.close();
-    assert.equal((await request(server, token, "/api/instance")).code, 200);
+    assert.equal((await request(server, "/api/instance")).code, 200);
     for (const [method, route] of [
-      ["POST", "/api/auth/pair"], ["POST", "/api/auth/logout"], ["POST", "/api/auth/code"], ["POST", "/api/ws-ticket"],
       ["GET", "/api/sessions"], ["GET", "/api/exports/AAAAAAAAAAAAAAAAAAAAAA"], ["GET", "/api/trust"], ["POST", "/api/trust/test"], ["POST", "/api/sessions/open"],
       ...["snapshot", "history", "control", "query", "ui"].map(operation => [operation === "snapshot" || operation === "history" ? "GET" : "POST", "/api/sessions/test/" + operation]),
       ["GET", "/api/sessions/test/drafts"], ["POST", "/api/sessions/test/drafts/r/claim"],
@@ -120,14 +114,14 @@ test("关闭期间仅保留实例探测，其他 HTTP 入口统一返回 serverS
       ["GET", "/api/assets/sha256-" + "a".repeat(64) + "/thumb"], ["GET", "/api/blobs/sha256-" + "a".repeat(64)],
       ["GET", "/api/blobs/sha256-" + "a".repeat(64) + "/thumb"], ["POST", "/bridge/launch"], ["POST", "/bridge/event"],
       ["GET", "/api/plugins"], ["GET", "/api/forms"], ["GET", "/api/banners/removable"], ["POST", "/api/banners/remove"],
-      ["POST", "/api/tree/snapshot"], ["GET", "/api/tree/children"], ["POST", "/api/presence/test"],
+      ["POST", "/api/tree/snapshot"], ["GET", "/api/tree/children"],
       ["GET", "/api/plugins/test/catalog"], ["POST", "/api/plugins/test/disable"], ["POST", "/api/plugins/test/tree/snapshot"],
       ["GET", "/api/plugins/test/tree/children"], ["GET", "/api/plugins/test/panels/test"], ["GET", "/api/plugins/test/forms"],
       ["POST", "/api/plugins/test/forms/test"], ["POST", "/api/plugins/test/actions/test/form"], ["POST", "/api/plugins/test/actions/test/invoke"],
       ...["snapshot", "history", "send", "abort"].map(operation => [operation === "snapshot" || operation === "history" ? "GET" : "POST", "/api/plugins/test/sessions/test/" + operation]),
       ["GET", "/"], ["GET", "/unknown"], ["PUT", "/api/sessions/open"],
     ]) {
-      const result = await request(server, token, route, method === "POST" ? {} : undefined, method);
+      const result = await request(server, route, method === "POST" ? {} : undefined, method);
       assert.equal(result.code, 503, method + " " + route); assert.equal(result.value.error, "serverStopping");
     }
     work.release(); await accepted; await closing; await assertReleased(server, f.root + "/pane");

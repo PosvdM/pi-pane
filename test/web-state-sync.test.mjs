@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { Sessions } from "../packages/server/dist/sessions.js";
 import { SessionModel } from "../packages/server/dist/model.js";
 import { piFixture, providerPath, until } from "./fixtures/helpers.mjs";
-import { startServer, pair, open, control, snapshot, request } from "./fixtures/client.mjs";
+import { startServer, open, control, snapshot, request } from "./fixtures/client.mjs";
 import { connect } from "./fixtures/ws-client.mjs";
 
 const uiExtension = fileURLToPath(new URL("./fixtures/web-ui.ts", import.meta.url));
@@ -13,17 +13,16 @@ test("名称和真实 pi 思考级别刷新快照，并在缓存提交后通知�
   const f = await piFixture(); const server = await startServer(f, { extraExtensions: [providerPath, uiExtension] });
   let a, b;
   try {
-    const token = await pair(server);
-    let result = await control(server, token, await open(server, token, f), { type: "prompt", message: "/pane-web-ready" });
+    let result = await control(server, await open(server, f), { type: "prompt", message: "/pane-web-ready" });
     assert.equal(result.code, 200, JSON.stringify(result)); let state = result.value.snapshot;
-    a = await connect(server, token); b = await connect(server, token);
+    a = await connect(server); b = await connect(server);
     for (const client of [a, b]) {
       client.subscribe(state); client.ws.send(JSON.stringify({ type: "ping" }));
       await until(() => client.messages.some(m => m.type === "pong"));
     }
-    result = await control(server, token, state, { type: "set_session_name", name: "状态同步" });
+    result = await control(server, state, { type: "set_session_name", name: "状态同步" });
     assert.equal(result.code, 200, JSON.stringify(result)); assert.equal(result.value.snapshot.state.sessionName, "状态同步");
-    assert.equal((await snapshot(server, token, state.ref.id)).state.sessionName, "状态同步");
+    assert.equal((await snapshot(server, state.ref.id)).state.sessionName, "状态同步");
 
     const source = server.sessions.records.get(state.ref.id);
     const observed = [];
@@ -36,26 +35,26 @@ test("名称和真实 pi 思考级别刷新快照，并在缓存提交后通知�
       { type: "prompt", message: "/pane-web-state thinking low" },
       { type: "prompt", message: "/pane-web-state name 扩展名称" },
     ]) {
-      state = await snapshot(server, token, state.ref.id); const before = observed.length;
-      result = await control(server, token, state, command); assert.equal(result.code, 200, JSON.stringify(result));
+      state = await snapshot(server, state.ref.id); const before = observed.length;
+      result = await control(server, state, command); assert.equal(result.code, 200, JSON.stringify(result));
       const key = command.message?.includes(" name ") ? "sessionName" : "thinkingLevel";
       const value = key === "sessionName" ? "扩展名称" : command.level ?? "low";
       const committed = await until(() => observed.slice(before).find(event => event.state[key] === value)).catch(error => {
         throw new Error(JSON.stringify({ command, cached: source.state, observed: observed.slice(before), messages: b.messages.slice(-12) }), { cause: error });
       });
       for (const client of [a, b]) await until(() => client.messages.some(m => m.event?.type === "pane_status" && m.event.controlRevision === committed.revision));
-      const queried = await request(server, token, route, { type: "state" });
+      const queried = await request(server, route, { type: "state" });
       assert.equal(queried.code, 200); assert.equal(queried.value[key], value);
-      assert.equal((await snapshot(server, token, state.ref.id)).state[key], value);
+      assert.equal((await snapshot(server, state.ref.id)).state[key], value);
     }
     off();
 
     const handle = source.handle; const send = handle.send.bind(handle);
     handle.send = (command, options) => command.type === "get_state" ? Promise.resolve({ success: false, error: "刷新被拒绝" }) : send(command, options);
-    result = await control(server, token, await snapshot(server, token, state.ref.id), { type: "set_session_name", name: "已确认名称" });
+    result = await control(server, await snapshot(server, state.ref.id), { type: "set_session_name", name: "已确认名称" });
     assert.equal(result.code, 200, JSON.stringify(result)); assert.equal(result.value.status, "accepted");
     handle.send = send;
-    const confirmed = await request(server, token, route, { type: "state" }); assert.equal(confirmed.value.sessionName, "已确认名称");
+    const confirmed = await request(server, route, { type: "state" }); assert.equal(confirmed.value.sessionName, "已确认名称");
     await until(() => b.messages.some(m => m.event?.type === "pane_diagnostic" && m.event.message.includes("刷新被拒绝")));
   } finally { a?.close(); b?.close(); await server.close(); await f.cleanup(); }
 });

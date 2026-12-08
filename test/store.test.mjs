@@ -4,7 +4,7 @@ import { mkdir, writeFile, readFile, utimes } from "node:fs/promises";
 import path from "node:path";
 import { PiStore } from "../packages/server/dist/store.js";
 import { piFixture } from "./fixtures/helpers.mjs";
-import { startServer, pair, open, request } from "./fixtures/client.mjs";
+import { startServer, open, request } from "./fixtures/client.mjs";
 async function session(file, id, cwd) {
  await mkdir(path.dirname(file), { recursive: true });
  await writeFile(file, JSON.stringify({ type: "session", version: 3, id, cwd, timestamp: new Date().toISOString() }) + "\n" + JSON.stringify({ type: "message", id: "message-" + id, parentId: null, timestamp: new Date().toISOString(), message: { role: "user", content: id, timestamp: Date.now() } }) + "\n");
@@ -32,9 +32,9 @@ test("已知项目目录在重启后保留，项目自定义 sessionDir 的历�
   await mkdir(path.join(f.cwd, ".pi")); const custom = path.join(f.root, "project-history");
   await writeFile(path.join(f.cwd, ".pi/settings.json"), JSON.stringify({ sessionDir: custom }));
   await session(path.join(custom, "historical.jsonl"), "historical", f.cwd);
-  server = await startServer(f, { env }); let token = await pair(server); await open(server, token, f, { sessionFile: path.join(custom, "historical.jsonl") });
-  assert.ok((await request(server, token, "/api/sessions")).value.sessions.some(row => row.id === "historical"));
-  await server.close(); server = await startServer(f, { env }); token = await pair(server);
-  assert.ok((await request(server, token, "/api/sessions")).value.sessions.some(row => row.id === "historical"));
+  server = await startServer(f, { env }); await open(server, f, { sessionFile: path.join(custom, "historical.jsonl") });
+  assert.ok((await request(server, "/api/sessions")).value.sessions.some(row => row.id === "historical"));
+  await server.close(); server = await startServer(f, { env });
+  assert.ok((await request(server, "/api/sessions")).value.sessions.some(row => row.id === "historical"));
  } finally { await server?.close(); await f.cleanup(); }
 });

@@ -40,18 +40,19 @@ export async function launch(executablePath = chromePath()) {
   return chromium.launch({ executablePath, env: browserEnv, headless: true, args: ["--no-proxy-server", "--no-sandbox"] });
 }
 
-export async function openPaired(browser, server, opts = {}) {
+/** 新建浏览器上下文并打开 pi-pane 主界面，等到侧栏出现；返回 { context, page }。 */
+export async function open(browser, server, opts = {}) {
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, ...opts });
   try {
     const page = await context.newPage();
     page.paneErrors = [];
     page.on("console", message => {
       if (message.type() === "error" || /Content Security Policy/i.test(message.text())) {
-        page.paneErrors.push(`console: ${message.text()}`);
+        page.paneErrors.push(consoleText(message));
       }
     });
     page.on("pageerror", error => page.paneErrors.push(`pageerror: ${error.message}`));
-    await page.goto(`${server.origin}/#code=${server.auth.issuePairCode()}`);
+    await page.goto(server.origin + "/");
     await page.locator('[data-testid="sidebar"]').waitFor({ state: "visible" });
     return { context, page };
   } catch (error) {
@@ -60,9 +61,18 @@ export async function openPaired(browser, server, opts = {}) {
   }
 }
 
+/**
+ * 收集器记录的控制台错误文本。资源加载失败（如 404）的消息本身不含 URL，附上 ` @ <资源 URL>`，
+ * 白名单可以按 URL 放行。
+ */
+export function consoleText(message) {
+  const text = message.text(); const url = message.location()?.url;
+  return `console: ${text}${url && text.startsWith("Failed to load resource") ? ` @ ${url}` : ""}`;
+}
+
 export function assertNoPageErrors(page, whitelist = []) {
   const patterns = Array.isArray(whitelist) ? whitelist : [whitelist];
-  assert.ok(Array.isArray(page.paneErrors), "页面必须通过 openPaired 建立错误收集器");
+  assert.ok(Array.isArray(page.paneErrors), "页面必须通过 open 建立错误收集器");
   const errors = page.paneErrors.filter(message => !patterns.some(pattern => {
     pattern.lastIndex = 0;
     return pattern.test(message);

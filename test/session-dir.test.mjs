@@ -7,7 +7,7 @@ import path from "node:path";
 import { homedir } from "node:os";
 import { PiStore, defaultSessionDir, expandPiPath, fileKey, piHomeDir } from "../packages/server/dist/store.js";
 import { isWin, piFixture, providerPath, until } from "./fixtures/helpers.mjs";
-import { startServer, pair, open, control, snapshot, request } from "./fixtures/client.mjs";
+import { startServer, open, control, snapshot, request } from "./fixtures/client.mjs";
 
 /** 运行 pi CLI；stdin 关闭，打印模式不等待管道输入。 */
 function run(file, args, options) {
@@ -47,16 +47,16 @@ function withoutSessionDir(fixture) {
 test("未配置会话目录时，pi-pane 新会话与 pi CLI 新会话都在按 cwd 编码的子目录", { timeout: 120000 }, async () => {
   const fixture = await piFixture(reply); const env = withoutSessionDir(fixture); let server;
   try {
-    server = await startServer(fixture, { env }); const token = await pair(server);
-    const initial = await open(server, token, fixture);
+    server = await startServer(fixture, { env });
+    const initial = await open(server, fixture);
     const expected = path.join(fixture.agentDir, "sessions", `--${fixture.cwd.replace(/^[/\\]/, "").replace(/[/\\:]/g, "-")}--`);
     assert.equal(fileKey(path.dirname(initial.sessionFile)), fileKey(expected));
-    const sent = await control(server, token, initial, { type: "prompt", message: "第一条" }); assert.equal(sent.code, 200, JSON.stringify(sent));
+    const sent = await control(server, initial, { type: "prompt", message: "第一条" }); assert.equal(sent.code, 200, JSON.stringify(sent));
     const id = sent.value.snapshot.ref.id;
-    const done = await until(async () => { const s = await snapshot(server, token, id); return s.status === "idle" && s.entries.filter((e) => e.type === "message").length >= 2 && s; }, 20000);
+    const done = await until(async () => { const s = await snapshot(server, id); return s.status === "idle" && s.entries.filter((e) => e.type === "message").length >= 2 && s; }, 20000);
     assert.equal(done.sessionFile, initial.sessionFile); assert.match(await readFile(done.sessionFile, "utf8"), /第一条/);
-    await control(server, token, done, { type: "close" });
-    assert.ok((await request(server, token, "/api/sessions")).value.sessions.some((row) => fileKey(row.sessionFile) === fileKey(done.sessionFile)));
+    await control(server, done, { type: "close" });
+    assert.ok((await request(server, "/api/sessions")).value.sessions.some((row) => fileKey(row.sessionFile) === fileKey(done.sessionFile)));
     assert.equal(fileKey(await piCliSessionDir(fixture, env)), fileKey(expected));
   } finally { await server?.close(); await fixture.cleanup(); }
 });
@@ -99,16 +99,16 @@ test("会话根目录里的旧会话仍能列出、打开、继续写入，fork 
       + JSON.stringify({ type: "message", id: "m1", parentId: null, timestamp: new Date().toISOString(), message: { role: "user", content: "旧消息", timestamp: Date.now() } }) + "\n");
     // 修改时间设为很早以前，托管时不按“近期被外部修改”拒绝。
     await utimes(legacy, new Date(0), new Date(0));
-    server = await startServer(fixture, { env }); const token = await pair(server);
-    assert.ok((await request(server, token, "/api/sessions")).value.sessions.some((row) => row.id === "legacy"));
-    const view = await open(server, token, fixture, { sessionFile: legacy });
+    server = await startServer(fixture, { env });
+    assert.ok((await request(server, "/api/sessions")).value.sessions.some((row) => row.id === "legacy"));
+    const view = await open(server, fixture, { sessionFile: legacy });
     assert.equal(view.sessionFile, legacy); assert.match(JSON.stringify(view.entries), /旧消息/);
-    const sent = await control(server, token, view, { type: "prompt", message: "继续" }); assert.equal(sent.code, 200, JSON.stringify(sent));
+    const sent = await control(server, view, { type: "prompt", message: "继续" }); assert.equal(sent.code, 200, JSON.stringify(sent));
     const id = sent.value.snapshot.ref.id;
-    const done = await until(async () => { const s = await snapshot(server, token, id); return s.status === "idle" && s.entries.filter((e) => e.type === "message").length >= 3 && s; }, 20000);
+    const done = await until(async () => { const s = await snapshot(server, id); return s.status === "idle" && s.entries.filter((e) => e.type === "message").length >= 3 && s; }, 20000);
     assert.equal(done.sessionFile, legacy); assert.match(await readFile(legacy, "utf8"), /继续/);
-    await control(server, token, done, { type: "close" });
-    const forked = await open(server, token, fixture, { sessionFile: legacy, fork: true });
+    await control(server, done, { type: "close" });
+    const forked = await open(server, fixture, { sessionFile: legacy, fork: true });
     assert.equal(fileKey(path.dirname(forked.sessionFile)), fileKey(defaultSessionDir(fixture.agentDir, fixture.cwd)));
     assert.match(JSON.stringify(forked.entries), /继续/);
   } finally { await server?.close(); await fixture.cleanup(); }
@@ -228,16 +228,16 @@ test("相对的 PI_CODING_AGENT_DIR 按会话 cwd 解析，pi-pane 拉起的 pi 
     ];
     for (const item of cases) {
       await writeFile(path.join(profile, "settings.json"), JSON.stringify(item.sessionDir ? { ...settings, sessionDir: item.sessionDir } : settings));
-      server = await startServer(fixture, { env, agentDir: undefined }); const token = await pair(server);
-      const initial = await open(server, token, fixture);
+      server = await startServer(fixture, { env, agentDir: undefined });
+      const initial = await open(server, fixture);
       assert.equal(fileKey(path.dirname(initial.sessionFile)), fileKey(item.expected), item.name);
       // 发送一条消息，确认 pi 按传入的 --session-dir 把会话写到同一位置。
-      const sent = await control(server, token, initial, { type: "prompt", message: item.name }); assert.equal(sent.code, 200, JSON.stringify(sent));
+      const sent = await control(server, initial, { type: "prompt", message: item.name }); assert.equal(sent.code, 200, JSON.stringify(sent));
       const id = sent.value.snapshot.ref.id;
-      const done = await until(async () => { const s = await snapshot(server, token, id); return s.status === "idle" && s.entries.filter((e) => e.type === "message").length >= 2 && s; }, 20000);
+      const done = await until(async () => { const s = await snapshot(server, id); return s.status === "idle" && s.entries.filter((e) => e.type === "message").length >= 2 && s; }, 20000);
       assert.equal(fileKey(path.dirname(done.sessionFile)), fileKey(item.expected), item.name);
-      await control(server, token, done, { type: "close" });
-      assert.equal((await request(server, token, "/api/sessions")).code, 200, item.name);
+      await control(server, done, { type: "close" });
+      assert.equal((await request(server, "/api/sessions")).code, 200, item.name);
       await server.close(); server = undefined;
       assert.equal(fileKey(await piCliSessionDir(fixture, env)), fileKey(item.expected), item.name);
     }
@@ -266,10 +266,10 @@ test("设置文件为零字节或损坏时，只舍弃出错的那一层，会�
     }
     // 服务端：全局设置为零字节时，列表和打开都正常。
     await rm(path.dirname(project), { recursive: true }); await writeFile(settings, "");
-    server = await startServer(fixture, { env }); const token = await pair(server);
-    assert.equal((await request(server, token, "/api/sessions")).code, 200);
-    const opened = await open(server, token, fixture);
+    server = await startServer(fixture, { env });
+    assert.equal((await request(server, "/api/sessions")).code, 200);
+    const opened = await open(server, fixture);
     assert.equal(fileKey(path.dirname(opened.sessionFile)), fileKey(defaultSessionDir(fixture.agentDir, fixture.cwd)));
-    assert.equal((await request(server, token, "/api/sessions")).code, 200);
+    assert.equal((await request(server, "/api/sessions")).code, 200);
   } finally { await server?.close(); await fixture.cleanup(); }
 });

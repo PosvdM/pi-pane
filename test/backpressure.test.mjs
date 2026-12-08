@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { WebSocket } from "ws";
 import { PaneServer } from "../packages/server/dist/server.js";
-function client() { const sent = []; return { ws: { readyState: WebSocket.OPEN, bufferedAmount: 2 * 1024 * 1024, send: data => sent.push(JSON.parse(data)), close: () => {} }, state: "authed", pending: [], pendingBytes: 0, needsResync: new Map(), sent }; }
+function client() { const sent = []; return { ws: { readyState: WebSocket.OPEN, bufferedAmount: 2 * 1024 * 1024, send: data => sent.push(JSON.parse(data)), close: () => {} }, state: "open", pending: [], pendingBytes: 0, needsResync: new Map(), sent }; }
 const message = (seq, delta) => ({ type: "session", ref: { source: "pane", id: "s" }, cursor: { epoch: "e", seq }, event: { type: "message_update", assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta } } });
 test("慢客户端合并连续文本增量，超过 8 MiB 改发 resync，不阻塞其他连接", () => {
  const server = Object.create(PaneServer.prototype); const slow = client();

@@ -63,8 +63,7 @@ function requestFingerprint(kind: Kind, request: object): string {
 }
 function checkOrigin(origin: RequestOrigin): void {
   valid(isObject(origin) && origin.client === "browser" && isId(origin.connectionId)
-    && typeof origin.receivedAt === "string" && Number.isFinite(Date.parse(origin.receivedAt))
-    && (origin.deviceId === undefined || isId(origin.deviceId)));
+    && typeof origin.receivedAt === "string" && Number.isFinite(Date.parse(origin.receivedAt)));
 }
 function checkTarget(target: ActionTarget | undefined): void {
   if (target === undefined) return;

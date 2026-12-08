@@ -81,11 +81,11 @@ test("插件 Chrome 会话树、插件会话视图、输入框、停止、节点
   assert.equal(await byId(page, "chat").getAttribute("data-session-id"), main.ref.id);
 });
 
-test("插件 Chrome 待处理区、持久表单、在场确认、多标签页同 revision 只生效一次", { timeout: 120_000 }, async (t) => {
+test("插件 Chrome 待处理区、持久表单、提交失败保留表单、多标签页同 revision 只生效一次", { timeout: 120_000 }, async (t) => {
   const s = await setup(t, { fallback: { segments: [{ type: "text", text: "好的" }] } }, withPlugin); if (!s) return;
   const { page } = s;
   await node(page, "uitest:session:a").waitFor();
-  plugin().addForm({ id: "q1", title: "提问：选择方案", nodeId: "uitest:session:a", presence: 20_000,
+  plugin().addForm({ id: "q1", title: "提问：选择方案", nodeId: "uitest:session:a",
     questions: [{ id: "plan", question: "用哪个方案？", options: [{ label: "甲", recommended: true }, { label: "乙" }], allowCustom: false }] });
   await byId(page, "pending-count").filter({ hasText: "1" }).waitFor();
   await node(page, "uitest:session:a").locator('[data-testid="node-pending"]').waitFor();
@@ -98,21 +98,16 @@ test("插件 Chrome 待处理区、持久表单、在场确认、多标签页同
   await byId(page, "pending-item").click();
   await byId(page, "form-option").filter({ hasText: "甲" }).click();
   await byId(page, "form-submit").click();
-  // 提交在插件里等待在场确认：确认框出现在提交的标签页，签名后表单移除。
-  await byId(page, "presence-dialog").filter({ hasText: "确认答复" }).waitFor();
-  await byId(page, "presence-countdown").waitFor();
-  await byId(page, "presence-confirm").click();
   await until(async () => (await byId(page, "pending").count()) === 0);
   const submitted = plugin().calls.submit.at(-1);
   assert.deepEqual(submitted.outcome, { status: "submitted", values: { answers: [{ id: "plan", selected: ["甲"] }] } });
   assert.equal(submitted.origin.client, "browser");
 
-  // 拒绝确认：插件返回失败，表单保留。
-  plugin().addForm({ id: "q2", title: "待确认：删除分支", presence: 20_000, fields: [{ id: "why", label: "原因", type: "text" }] });
+  // 插件返回失败：弹窗显示原因，表单保留。
+  plugin().addForm({ id: "q2", title: "待确认：删除分支", fail: "插件拒绝提交", fields: [{ id: "why", label: "原因", type: "text" }] });
   await byId(page, "pending-item").filter({ hasText: "待确认：删除分支" }).click();
   await byId(page, "form-submit").click();
-  await byId(page, "presence-reject").click();
-  await byId(page, "form-error").filter({ hasText: "确认失败" }).waitFor();
+  await byId(page, "form-error").filter({ hasText: "插件拒绝提交" }).waitFor();
   await byId(page, "form-later").click();
 
   // 两个标签页提交同一 revision：只有一个生效，另一个显示已在别处处理。
