@@ -85,10 +85,15 @@ export interface PaneQueryResults {
 export interface PaneSessionView extends SessionSnapshot {
   cwd: string;
   sessionFile: string;
+  // 会话视图标题栏的标题：会话名称，没有名称时为首条文本标题，与会话列表和主会话树取同一来源；两者都为空时为空字符串。
+  title: string;
   hosted: boolean;
   state?: PaneSessionState;        // 托管后最近一次读取的状态
   projectTrusted?: boolean;        // pane-bridge 报告的实际信任结果
   holds: { source: string; reason: string }[];
+  // 托管进程已切换到另一个会话（与 pane_session_replaced 的 newRef、reason 相同）。切换由控制请求引起时（冷启动的发送、
+  // new_session、fork、clone）带该请求的 requestId，扩展自行切换时省略。浏览器只跟随 requestId 是自己发出的切换，见 architecture.md“会话切换”。
+  replacedBy?: { newRef: SessionRef; reason: string; requestId?: string };
 }
 export interface PaneOpenResult extends PaneSessionView {
   diagnostics?: string[];

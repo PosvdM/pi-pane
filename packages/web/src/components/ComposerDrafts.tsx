@@ -3,7 +3,8 @@
 // 编辑延迟写入，页面隐藏、关闭或刷新、卸载时立即写入。存储与判断都在 restored.ts。
 import { useLayoutEffect, useRef } from "preact/hooks";
 import { prependDrafts } from "../lib/draft.ts";
-import { ADOPT_SETTLE_MS, addNotice, adoptDrafts, attachComposer, batchPrefix, clearNotice, draftPrefix, loadDraft, loadNotice, noticeChanged, noticeKey, recoverFlights, saveDraft, takeCarried, takePending, unsavedSessions, watchOwner } from "../lib/restored.ts";
+import { ADOPT_SETTLE_MS, addNotice, adoptDrafts, attachComposer, batchPrefix, clearNotice, draftPrefix, loadDraft, loadNotice, noticeChanged, noticeKey, recoverFlights, saveDraft, takePending, unsavedSessions, watchOwner } from "../lib/restored.ts";
+import { takeCarries } from "../lib/session.ts";
 import { useStore } from "../lib/store.ts";
 import { ownTab, TAB_ID } from "../lib/tab.ts";
 import { toast } from "../lib/ui-state.ts";
@@ -51,8 +52,8 @@ export function useComposerDrafts(sessionId: string, surface: DraftSurface): Com
   // 用 layout effect 在浏览器绘制和用户输入之前完成恢复，避免覆盖挂载后立即输入的内容。
   useLayoutEffect(() => {
     let alive = true; let timer: ReturnType<typeof setTimeout> | undefined;
-    // 冷启动换 id 后跟随到的新会话：先并入原 id 下本页的草稿和待放回记录（restored.ts 的 carryDrafts）。
-    takeCarried(localStorage, sessionId, ownTab());
+    // 冷启动的发送使会话换了 id、本页跟随到这里：先并入原 id 下的在途提交、本页的草稿、待放回记录和提示（session.ts 的 takeCarries）。
+    takeCarries(sessionId);
     show(loadDraft(localStorage, sessionId, ownTab()));
     const detach = attachComposer(sessionId, {
       // 取回的草稿放在现有草稿之前，并立即保存，之后才删除待放回记录。

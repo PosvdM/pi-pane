@@ -5,9 +5,8 @@ import { closeSession, current, loadOlder, open, openFile, restart } from "../li
 import { extensionUi, emptyUi, overlay } from "../lib/ui-state.ts";
 import { settings } from "../lib/settings.ts";
 import { formKey, forms, openForm, sortedForms } from "../lib/plugin-ui.ts";
-import { openNodeById } from "../lib/navigate.ts";
+import { openNodeById, type PaneTreeNode } from "../lib/navigate.ts";
 import { findNode, trees } from "../lib/tree.ts";
-import { firstUserText, titleFromText } from "../lib/title.ts";
 import type { TreeNode } from "../lib/types.ts";
 import { Composer } from "./Composer.tsx";
 import { ChatHead } from "./Dialogs.tsx";
@@ -30,10 +29,14 @@ function Header({ details }: { details?: ReturnType<typeof useDetails> }) {
   const model = view.state?.model;
   const stats = state.stats;
   const phase = view.inFlight?.phase ?? "idle";
+  // 标题与侧栏同一来源：优先取主会话树中这个会话的节点（名称和首条消息变化时随树更新），树里还没有它时取快照的 title。
+  useStore(trees);
+  const node = findNode("pane:session:" + state.id) as PaneTreeNode | undefined;
+  const title = node?.kind === "session" ? (node.paneSession?.untitled ? "" : node.title) : view.title;
   return (
     <ChatHead>
       <div class="title-block">
-        <div class="title" data-testid="session-title">{view.state?.sessionName?.trim() || titleFromText(firstUserText(state.model!.entries)) || "新会话"}</div>
+        <div class="title" data-testid="session-title">{title || "新会话"}</div>
         <div class="subtitle" title={view.sessionFile}>{view.cwd}</div>
       </div>
       <div class="head-meta">

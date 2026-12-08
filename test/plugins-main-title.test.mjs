@@ -89,10 +89,38 @@ test("目录、只读记录与树共用标题规则，保留真实占位字面�
     await compare("未打开", false);
     assert.equal(server.sessions.records.size, 0);
     for (const item of cases) {
-      assert.equal((await open(server, f, { sessionFile: f.sessionPath(item.id) })).readonly, true);
+      const opened = await open(server, f, { sessionFile: f.sessionPath(item.id) });
+      assert.equal(opened.readonly, true);
       assert.equal(api.get(item.id).title, item.expected, item.id + "：只读打开后");
+      // 会话视图的标题栏与侧栏同一来源：有名称时是名称（只读打开、没有运行态 state 时也是），否则是首条文本标题，都没有时为空字符串。
+      assert.equal(opened.title, item.list.name ?? item.list.title, item.id + "：打开结果的标题");
+      assert.equal((await snapshot(server, item.id)).title, item.list.name ?? item.list.title, item.id + "：快照的标题");
     }
     await compare("只读打开后", true);
+  } finally { await server.close(); await f.cleanup(); }
+});
+
+test("长会话的快照只带最后一页，标题仍取真正的首条用户消息，与侧栏一致；读取更早的历史不影响标题", { timeout: 60000 }, async () => {
+  const f = await piFixture(); const server = await startServer(f);
+  try {
+    const timestamp = new Date().toISOString();
+    const entries = [{ type: "session", version: 3, id: "long", cwd: f.cwd, timestamp }];
+    let parentId = null;
+    for (let i = 0; i < 80; i++) {
+      const id = "long-" + i;
+      entries.push({ type: "message", id, parentId, timestamp, message: { role: i % 2 ? "assistant" : "user", content: i ? `第 ${i} 条` : "真正的第一条\n第二行", timestamp: Date.now() } });
+      parentId = id;
+    }
+    await writeFile(f.sessionPath("long"), entries.map(entry => JSON.stringify(entry)).join("\n") + "\n");
+    const opened = await open(server, f, { sessionFile: f.sessionPath("long") });
+    assert.ok(opened.historyBefore, "快照只带最后一页");
+    assert.ok(!opened.entries.some(entry => entry.id === "long-0"), "首条用户消息不在快照的条目中");
+    assert.equal(opened.title, "真正的第一条");
+    const node = (await server.mainTree.snapshot({ openNodeIds: ["pane:session:long"], recentSince: new Date(0).toISOString() })).nodes.find(n => n.id === "pane:session:long");
+    assert.equal(node.title, opened.title, "与主会话树（侧栏）的标题相同");
+    const older = await request(server, `/api/sessions/long/history?before=${encodeURIComponent(opened.historyBefore)}&limit=50`);
+    assert.equal(older.code, 200);
+    assert.equal((await snapshot(server, "long")).title, "真正的第一条");
   } finally { await server.close(); await f.cleanup(); }
 });
 

@@ -3,8 +3,9 @@ import assert from "node:assert/strict";
 import { prependDrafts } from "../packages/web/src/lib/draft.ts";
 import {
   ADOPT_SETTLE_MS, FLIGHT_GRACE_MS, FLIGHT_STALE_MS, addNotice, adoptDrafts, attachComposer, batchPrefix, beginSubmit, clearNotice, deliverRestored, draftKey, draftPrefix, encodeId,
-  finishSubmit, flightPrefix, FLIGHT_HELD_RECHECK_MS, carryDrafts, legacyDraftKey, legacyLock, loadDraft, loadNotice, noticeKey, recoverFlights, saveDraft, takeCarried, takePending, unsavedSessions, watchOwner,
+  finishSubmit, flightPrefix, FLIGHT_HELD_RECHECK_MS, carrySession, hasFlight, legacyDraftKey, legacyLock, loadDraft, loadNotice, localSessions, noticeKey, recoverFlights, saveDraft, takePending, unsavedSessions, watchOwner,
 } from "../packages/web/src/lib/restored.ts";
+import { awaitingSwitch, findSwitch, markCarried, pendingCarries, rememberSwitch, settleSwitch, SWITCH_LIMIT, SWITCHES_KEY } from "../packages/web/src/lib/switches.ts";
 import { tabLock } from "../packages/web/src/lib/tab.ts";
 
 class MemoryStorage {
@@ -323,39 +324,115 @@ function adopter(storage, sessionId, tabId, initial = [], locks = null) {
 }
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
-test("#42 冷启动换 id：在途提交可以放回跟随后的新会话；登记接续后，新会话输入框挂载时并入原 id 下本页的草稿、待放回记录和提示", () => {
-  const storage = new MemoryStorage(); const locks = fakeLocks();
-  // 本页已跟随到新会话 B：提交时的会话是 A，失败的消息放回 B 的输入框。
-  const b = composer(); const detachB = attachComposer("B", b.handle);
-  const flight = beginSubmit(storage, "A", text("第一条消息"), locks);
-  finishSubmit(storage, flight, "failed", "B");
-  assert.deepEqual(b.received, [[sure(text("第一条消息"))]]);
-  assert.deepEqual(flightKeys(storage, "A"), []); assert.deepEqual(batchKeys(storage, "A"), []);
-  detachB();
+/** 按锁名串行的 Web Locks：同名请求依次执行，模拟两个标签页争用同一把锁。 */
+function serialLocks() {
+  const tails = new Map(); const requested = [];
+  return { requested, request(name, options, callback) {
+    if (typeof options === "function") callback = options;
+    requested.push(name);
+    const run = (tails.get(name) ?? Promise.resolve()).then(() => callback({ name }));
+    tails.set(name, run.catch(() => {}));
+    return run;
+  } };
+}
 
-  // 拒绝先于替换事件到达：消息已放回 A 的输入框（写入草稿），另有一批待放回记录和归属不明提示留在 A。
-  saveDraft(storage, "A", T1, text("放回 A 的消息"));
+test("#42 冷启动换 id：carrySession 按 requestId 迁移在途提交（锁名不变）、本页草稿在前、待放回记录和提示，重复调用不重复迁移", async () => {
+  const storage = new MemoryStorage(); const locks = fakeLocks();
+  const flight = beginSubmit(storage, "A", text("第一条消息"), locks, "R1");
+  assert.equal(JSON.parse(storage.getItem(flight.key)).requestId, "R1", "在途记录带 requestId");
+  assert.ok(hasFlight(storage, "A", "R1")); assert.ok(!hasFlight(storage, "A", "R9"));
+  const otherKey = flightPrefix("A") + "100-other";
+  storage.setItem(otherKey, JSON.stringify({ at: 100, nodes: text("别的请求"), requestId: "R0" }));
+  saveDraft(storage, "A", T1, text("A 中本页的草稿"));
   saveDraft(storage, "A", T2, text("其他标签页的草稿"));
   deliverRestored(storage, "A", [unsure(text("A 的待放回"))]);
   addNotice(storage, "A", 1);
   saveDraft(storage, "C", T1, text("C 已有的草稿"));
-  takeCarried(storage, "C", T1);
-  assert.deepEqual(loadDraft(storage, "A", T1), text("放回 A 的消息"), "没有登记接续时不动");
-  carryDrafts("A", "C"); carryDrafts("A", "A");
-  takeCarried(storage, "C", T1);
-  assert.deepEqual(loadDraft(storage, "C", T1), prependDrafts([text("放回 A 的消息")], text("C 已有的草稿")), "原草稿在前");
+  const lock = flight.lock; const oldKey = flight.key;
+  await carrySession(storage, "A", "C", "R1", T1, locks);
+  assert.deepEqual(flightKeys(storage, "A"), [otherKey], "只迁移这次请求的在途提交");
+  assert.equal(storage.getItem(oldKey), null);
+  assert.deepEqual(flightKeys(storage, "C"), [flight.key]); assert.equal(flight.sessionId, "C", "本页等待中的提交随之更新");
+  assert.equal(flight.lock, lock); assert.equal(JSON.parse(storage.getItem(flight.key)).lock, lock, "锁名沿用登记时的键");
+  assert.deepEqual(loadDraft(storage, "C", T1), prependDrafts([text("A 中本页的草稿")], text("C 已有的草稿")), "原草稿在前");
   assert.equal(storage.getItem(draftKey("A", T1)), null);
-  assert.deepEqual(loadDraft(storage, "A", T2), text("其他标签页的草稿"), "只接续本页的草稿");
+  assert.deepEqual(loadDraft(storage, "A", T2), text("其他标签页的草稿"), "只迁移本页的草稿");
   assert.deepEqual(batchKeys(storage, "A"), []); assert.equal(batchKeys(storage, "C").length, 1);
+  assert.ok(locks.requested.includes(batchPrefix("A")), "待放回记录在原会话的批次锁内迁移");
   assert.equal(loadNotice(storage, "A"), null); assert.equal(loadNotice(storage, "C").count, 1);
+  await carrySession(storage, "A", "C", "R1", T1, locks);
+  assert.equal(batchKeys(storage, "C").length, 1, "重复调用不重复迁移");
+  // 结果在迁移之后到达：按新会话的键结束，释放登记时的锁。
+  finishSubmit(storage, flight, "failed", "C");
+  await tick(); assert.deepEqual(flightKeys(storage, "C"), []); assert.ok(!locks.held.has(lock), "释放登记时的锁");
+  assert.equal(batchKeys(storage, "C").length, 2, "失败的消息进入新会话的待放回记录");
   const c = composer(); const detachC = attachComposer("C", c.handle);
   takePending(storage, "C");
-  assert.deepEqual(c.received, [[unsure(text("A 的待放回"))]]);
+  assert.deepEqual(c.received, [[sure(text("第一条消息")), unsure(text("A 的待放回"))]]);
   detachC();
-  // 登记只用一次。
-  saveDraft(storage, "A", T1, text("之后写的"));
-  takeCarried(storage, "C", T1);
-  assert.deepEqual(loadDraft(storage, "A", T1), text("之后写的"));
+});
+
+test("#42 刷新或关闭发送的页面后：迁到新会话的在途提交按登记时的锁名判断，锁释放后在新会话中按结果无法确认放回", async () => {
+  const storage = new MemoryStorage(); const locks = fakeLocks();
+  // 发送的页面已刷新：它留下的在途记录（锁已释放）。
+  const key = flightPrefix("A") + "1000-reload";
+  storage.setItem(key, JSON.stringify({ at: 1_000, nodes: text("刷新前在途"), requestId: "R1" }));
+  locks.held.add(key);
+  await carrySession(storage, "A", "D", "R1", T1, locks);
+  assert.deepEqual(flightKeys(storage, "A"), []); assert.equal(flightKeys(storage, "D").length, 1);
+  const d = composer(); const detach = attachComposer("D", d.handle);
+  const now = 1_000 + FLIGHT_GRACE_MS + 1;
+  assert.equal(await recoverFlights(storage, "D", locks, now), FLIGHT_HELD_RECHECK_MS, "旧页面仍持有登记时的锁：稍后重查");
+  assert.deepEqual(d.received, []);
+  locks.held.delete(key);
+  assert.equal(await recoverFlights(storage, "D", locks, now + FLIGHT_HELD_RECHECK_MS), null);
+  assert.deepEqual(d.received, [[unsure(text("刷新前在途"))]]);
+  assert.deepEqual(flightKeys(storage, "D"), []);
+  detach();
+});
+
+test("#42 迁移待放回记录与另一标签页取走同一批在原会话的批次锁上串行，同一批只放回一次", async () => {
+  for (const takeFirst of [true, false]) {
+    const storage = new MemoryStorage(); const locks = serialLocks();
+    deliverRestored(storage, "A", [sure(text("同一批"))]);
+    // 另一标签页的原会话输入框（同一模块中用 A 的输入框代表）与本页的迁移争用同一把锁。
+    const a = composer(); const detachA = attachComposer("A", a.handle);
+    const c = composer(); const detachC = attachComposer("C", c.handle);
+    const take = () => locks.request(batchPrefix("A"), () => { takePending(storage, "A"); });
+    const jobs = takeFirst ? [take(), carrySession(storage, "A", "C", "R", T1, locks)] : [carrySession(storage, "A", "C", "R", T1, locks), take()];
+    await Promise.all(jobs);
+    assert.equal(a.received.length + c.received.length, 1, "只放回一次");
+    assert.equal((takeFirst ? a : c).received.length, 1);
+    assert.deepEqual(batchKeys(storage, "A"), []); assert.deepEqual(batchKeys(storage, "C"), []);
+    detachA(); detachC();
+  }
+});
+
+test("#42 侧栏用的本地记录：有草稿、待放回记录、在途提交或提示的会话 id（含需要编码的字符）", () => {
+  const storage = new MemoryStorage();
+  saveDraft(storage, "有.点", T1, text("草稿"));
+  deliverRestored(storage, "B", [sure(text("待放回"))]);
+  storage.setItem(flightPrefix("C") + "1-x", JSON.stringify({ at: 1, nodes: text("在途") }));
+  addNotice(storage, "D", 1);
+  saveDraft(storage, "E", T1, text("草稿")); saveDraft(storage, "E", T1, []);
+  assert.deepEqual([...localSessions(storage)].sort(), ["B", "C", "D", "有.点"]);
+});
+
+test("#42 本页的切换请求登记：按 requestId 查找、记下切换到的会话、列出待并入的冷启动发送，最多保留 SWITCH_LIMIT 条", () => {
+  const storage = new MemoryStorage();
+  rememberSwitch(storage, "R1", "A", true); rememberSwitch(storage, "R2", "A", false);
+  assert.ok(awaitingSwitch(storage, "A")); assert.ok(!awaitingSwitch(storage, "B"));
+  settleSwitch(storage, "R1", "C");
+  assert.deepEqual(findSwitch(storage, "R1"), { from: "A", cold: true, to: "C" });
+  assert.deepEqual(pendingCarries(storage, "C"), [{ requestId: "R1", from: "A" }]);
+  settleSwitch(storage, "R2", "C");
+  assert.deepEqual(pendingCarries(storage, "C").map((x) => x.requestId), ["R1"], "只有冷启动的发送需要并入");
+  markCarried(storage, "R1"); assert.deepEqual(pendingCarries(storage, "C"), []);
+  assert.ok(!awaitingSwitch(storage, "A"));
+  for (let i = 0; i < SWITCH_LIMIT + 5; i++) rememberSwitch(storage, "N" + i, "X", false);
+  assert.equal(Object.keys(JSON.parse(storage.getItem(SWITCHES_KEY))).length, SWITCH_LIMIT);
+  assert.equal(findSwitch(storage, "R1"), undefined, "最早的登记被删除");
+  assert.ok(findSwitch(storage, "N" + (SWITCH_LIMIT + 4)));
 });
 
 test("草稿按标签页分键：每页只读写自己的键，保存直接写入、空草稿删除；会话 id 编码后作前缀，与旧版共用键不会相同", () => {

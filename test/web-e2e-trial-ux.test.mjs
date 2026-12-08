@@ -1,11 +1,11 @@
 // 试用中发现的界面问题（#42、#43、#47、#48）在 Chrome 中的验证。
 import test from "node:test";
 import assert from "node:assert/strict";
-import { writeFile } from "node:fs/promises";
+import { utimes, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { until } from "./fixtures/helpers.mjs";
-import { byId, idle, newSession, setup } from "./fixtures/web-e2e.mjs";
-import { batchPrefix, draftPrefix } from "../packages/web/src/lib/restored.ts";
+import { byId, idle, newSession, secondTab, send, setup } from "./fixtures/web-e2e.mjs";
+import { batchPrefix, draftPrefix, flightPrefix } from "../packages/web/src/lib/restored.ts";
 
 const pluginDir = fileURLToPath(new URL("./fixtures/ui-plugin/", import.meta.url));
 /** 被拒绝的发送在控制台留下 409 的资源加载错误。 */
@@ -16,7 +16,40 @@ const errorToasts = async page => (await page.locator('[data-testid="toast"].err
 /** 输入框提交结束（aria-busy 移除）并且内容等于 text。 */
 const restored = (page, text) => until(async () => (await composerText(page)) === text && await page.evaluate(() => !document.querySelector('[data-testid="composer"]')?.hasAttribute("aria-busy")), 30_000);
 /** 本页 localStorage 中某个会话的草稿与待放回记录键。 */
-const recordsOf = (page, id) => page.evaluate(([drafts, batches]) => Object.keys(localStorage).filter(key => key.startsWith(drafts) || key.startsWith(batches)), [draftPrefix(id), batchPrefix(id)]);
+const recordsOf = (page, id) => page.evaluate(prefixes => Object.keys(localStorage).filter(key => prefixes.some(prefix => key.startsWith(prefix))), [draftPrefix(id), batchPrefix(id), flightPrefix(id)]);
+/** 扣住第 n 次（从 1 起）控制请求的响应：服务端照常处理，响应等 release 后才交给页面；页面已刷新时丢弃。 */
+async function holdControl(page, nth = 1) {
+  let count = 0; let release; const gate = new Promise(resolve => { release = resolve; }); const state = { arrived: false, release: () => release() };
+  await page.route("**/api/sessions/*/control", async route => {
+    if (++count !== nth) { await route.continue(); return; }
+    const response = await route.fetch(); state.arrived = true;
+    await gate; await route.fulfill({ response }).catch(() => {});
+  });
+  return state;
+}
+/** 写一个已存档的会话文件（修改时间在一小时前，打开后可以发送）。 */
+async function archived(fixture, id, messages, name) {
+  const timestamp = new Date(Date.now() - 3_600_000).toISOString();
+  const entries = [{ type: "session", version: 3, id, cwd: fixture.cwd, timestamp }];
+  let parentId = null;
+  messages.forEach((content, i) => { const entryId = `${id}-${i}`; entries.push({ type: "message", id: entryId, parentId, timestamp, message: { role: i % 2 ? "assistant" : "user", content: i % 2 ? [{ type: "text", text: content }] : content, timestamp: Date.now() } }); parentId = entryId; });
+  if (name) entries.push({ type: "session_info", id: id + "-name", parentId, timestamp, name });
+  const file = fixture.sessionPath(id);
+  await writeFile(file, entries.map(entry => JSON.stringify(entry)).join("\n") + "\n");
+  await utimes(file, new Date(Date.now() - 3_600_000), new Date(Date.now() - 3_600_000));
+  return file;
+}
+const row = (page, id) => page.locator(`[data-node-id="pane:session:${id}"]`);
+/** 新建会话，发出第一条消息（冷启动），等本页跟随到 pi 分配的新会话 id。返回原 id 和新 id。 */
+async function coldStart(page, fixture, text) {
+  await newSession(page, fixture);
+  const provisional = await chatId(page);
+  await typeMessage(page, text);
+  await byId(page, "composer").press("Enter");
+  let followed = null;
+  await trustWhile(page, async () => { const id = await chatId(page); if (id && id !== provisional) followed = id; return followed; });
+  return { provisional, followed };
+}
 /** 等待期间出现项目信任询问时同意。 */
 const trustWhile = async (page, done) => until(async () => {
   if (await byId(page, "trust-yes").isVisible()) await byId(page, "trust-yes").click({ timeout: 3000 }).catch(() => {});
@@ -57,34 +90,130 @@ test("#42 冷启动时第一条消息被 pi 拒绝：会话 id 改变、本页�
   await until(async () => /API key/i.test(await errorToasts(page)));
 });
 
-test("#42 拒绝响应先于会话替换事件到达：消息先放回原输入框，跟随到新会话后随草稿并入新会话的输入框", { timeout: 120_000 }, async t => {
+test("#42 拒绝响应先于会话替换事件到达：按原会话快照的 replacedBy 认出是本次发送引起的切换，跟随新会话并放回消息", { timeout: 120_000 }, async t => {
   const s = await setup(t, { noApiKey: true, fallback: { segments: [{ type: "text", text: "不应回复" }] } }, rejected); if (!s) return;
   const { page, fixture } = s;
-  // 扣住 pane_session_replaced 及其后的全部推送，直到拒绝响应已交给页面，再按原顺序放行。
-  let holding = true; const held = []; let deliver = null;
+  // 扣住 pane_session_replaced 及其后的全部推送，直到测试结束。
+  const held = [];
   await page.routeWebSocket(/\/ws$/, ws => {
     const server = ws.connectToServer();
     server.onMessage(message => {
-      if (holding && (held.length || String(message).includes("pane_session_replaced"))) { held.push(message); return; }
+      if (held.length || String(message).includes("pane_session_replaced")) { held.push(message); return; }
       ws.send(message);
     });
-    deliver = () => { holding = false; for (const message of held.splice(0)) ws.send(message); };
   });
   await page.reload(); await byId(page, "sidebar").waitFor();
   await newSession(page, fixture);
   const provisional = await chatId(page);
   await typeMessage(page, "先到的拒绝");
   await byId(page, "composer").press("Enter");
-  await trustWhile(page, async () => held.length > 0 && (await composerText(page)) === "先到的拒绝");
+  await trustWhile(page, async () => held.length > 0 && (await chatId(page)) !== provisional);
   await restored(page, "先到的拒绝");
-  assert.equal(await chatId(page), provisional, "替换事件放行前仍在原会话");
+  assert.ok(held.length > 0, "替换事件仍被扣住");
   await until(async () => /API key/i.test(await errorToasts(page)));
-  // 用户在等待期间又写了几个字；放行替换事件后跟随到新会话，输入框内容一并带过去。
-  await byId(page, "composer").press("End"); await page.keyboard.type("，补充");
-  deliver();
-  await until(async () => { const id = await chatId(page); return id !== null && id !== provisional; });
-  await restored(page, "先到的拒绝，补充");
+  assert.deepEqual(await recordsOf(page, provisional), [], "原 id 下没有遗留的草稿、待放回记录和在途记录");
+});
+
+test("#42 冷启动跟随新会话后、拒绝响应到达前刷新页面：刷新后在新会话中取回这条消息", { timeout: 120_000 }, async t => {
+  const s = await setup(t, { noApiKey: true, fallback: { segments: [{ type: "text", text: "不应回复" }] } }, rejected); if (!s) return;
+  const { page, fixture } = s;
+  const held = await holdControl(page);
+  const { provisional, followed } = await coldStart(page, fixture, "刷新前发出的第一条");
+  await until(() => held.arrived);
+  await page.unroute("**/api/sessions/*/control");
+  await page.reload(); await byId(page, "sidebar").waitFor();
+  held.release();
+  await until(async () => (await chatId(page)) === followed);
+  await restored(page, "刷新前发出的第一条");
+  await byId(page, "restored-notice").waitFor();
   assert.deepEqual(await recordsOf(page, provisional), []);
+});
+
+test("#42 冷启动的替换事件和拒绝响应都没到时刷新页面：刷新后按原会话快照跟随新会话并取回这条消息", { timeout: 120_000 }, async t => {
+  const s = await setup(t, { noApiKey: true, fallback: { segments: [{ type: "text", text: "不应回复" }] } }, rejected); if (!s) return;
+  const { page, fixture } = s;
+  let holding = true;
+  await page.routeWebSocket(/\/ws$/, ws => {
+    const server = ws.connectToServer(); let blocked = false;
+    server.onMessage(message => { if (holding && (blocked || String(message).includes("pane_session_replaced"))) { blocked = true; return; } ws.send(message); });
+  });
+  await page.reload(); await byId(page, "sidebar").waitFor();
+  const held = await holdControl(page);
+  await newSession(page, fixture);
+  const provisional = await chatId(page);
+  await typeMessage(page, "未跟随就刷新");
+  await byId(page, "composer").press("Enter");
+  await trustWhile(page, async () => held.arrived);
+  assert.equal(await chatId(page), provisional, "刷新前还在原会话");
+  holding = false;
+  await page.unroute("**/api/sessions/*/control");
+  await page.reload(); await byId(page, "sidebar").waitFor();
+  held.release();
+  await until(async () => { const id = await chatId(page); return id !== null && id !== provisional; });
+  await restored(page, "未跟随就刷新");
+  assert.deepEqual(await recordsOf(page, provisional), []);
+});
+
+test("#42 冷启动跟随新会话后切到别的会话，拒绝响应才到：新会话出现在侧栏，回到它时消息在输入框中", { timeout: 120_000 }, async t => {
+  const s = await setup(t, { noApiKey: true, fallback: { segments: [{ type: "text", text: "不应回复" }] } }, rejected); if (!s) return;
+  const { page, fixture } = s;
+  await archived(fixture, "elsewhere", ["别处的会话", "回复"]);
+  await byId(page, "refresh-tree").click(); await row(page, "elsewhere").waitFor();
+  const held = await holdControl(page);
+  const { followed } = await coldStart(page, fixture, "切走前发出的第一条");
+  await until(() => held.arrived);
+  await row(page, "elsewhere").click();
+  await until(async () => (await chatId(page)) === "elsewhere");
+  held.release();
+  await page.unroute("**/api/sessions/*/control");
+  // 新会话还没有存档，因为本浏览器中有它的记录而列在侧栏。
+  await row(page, followed).waitFor();
+  await row(page, followed).click();
+  await until(async () => (await chatId(page)) === followed);
+  await restored(page, "切走前发出的第一条");
+});
+
+test("#42 冷启动发送成功后，另一标签页在同一会话执行 /new：本页不跟随，草稿留在原会话", { timeout: 120_000 }, async t => {
+  const s = await setup(t, { fallback: { segments: [{ type: "text", text: "好的" }] } }); if (!s) return;
+  const { page, fixture } = s;
+  await archived(fixture, "kept", ["已有的会话", "回复"]);
+  await byId(page, "refresh-tree").click(); await row(page, "kept").click();
+  await until(async () => (await chatId(page)) === "kept");
+  await send(page, "唤起 pi 的消息");
+  await idle(s);
+  assert.equal(await chatId(page), "kept", "已有存档的会话冷启动后 id 不变");
+  await typeMessage(page, "本页没发出的草稿");
+  const other = await secondTab(s);
+  await send(other, "/new");
+  await until(async () => { const id = await chatId(other); return id !== null && id !== "kept"; });
+  await byId(page, "replaced-banner").waitFor();
+  await page.waitForTimeout(1_500);
+  assert.equal(await chatId(page), "kept", "另一标签页引起的切换不跟随");
+  assert.equal(await composerText(page), "本页没发出的草稿");
+  assert.deepEqual(await recordsOf(page, await chatId(other)), [], "草稿没有被搬到另一标签页新建的会话");
+});
+
+test("#42 冷启动跟随到 B、第一条的响应未到时在 B 执行 /new 跟随到 C：迟到的拒绝归 B，本页留在 C", { timeout: 120_000 }, async t => {
+  const s = await setup(t, { noApiKey: true, fallback: { segments: [{ type: "text", text: "不应回复" }] } }, rejected); if (!s) return;
+  const { page, fixture } = s;
+  const held = await holdControl(page);
+  const { followed: b } = await coldStart(page, fixture, "B 的第一条");
+  await until(() => held.arrived);
+  await byId(page, "composer").waitFor();
+  await page.waitForFunction(() => !document.querySelector('[data-testid="composer"]')?.hasAttribute("aria-busy"));
+  await typeMessage(page, "/new");
+  await byId(page, "composer").press("Enter");
+  await until(async () => { const id = await chatId(page); return id !== null && id !== b; });
+  const c = await chatId(page);
+  held.release();
+  await page.unroute("**/api/sessions/*/control");
+  await page.waitForTimeout(2_000);
+  assert.equal(await chatId(page), c, "迟到的结果不把页面带回 B");
+  assert.equal(await composerText(page), "", "C 的输入框不收到 B 的消息");
+  await row(page, b).waitFor();
+  await row(page, b).click();
+  await until(async () => (await chatId(page)) === b);
+  await restored(page, "B 的第一条");
 });
 
 test("#43 普通错误提示约 8 秒后自动消失，悬停时暂停计时，不遮住标题栏的按钮", { timeout: 120_000 }, async t => {
@@ -168,4 +297,34 @@ test("#48 没有名称时标题取首条消息的第一个非空行，压缩空�
   await until(async () => (await byId(page, "session-title").textContent()) === expected);
   const id = await chatId(page);
   await until(async () => (await page.locator(`[data-node-id="pane:session:${id}"] .session-label`).textContent().catch(() => null)) === expected);
+
+  // 标题栏与侧栏同一来源：超过一页（50 条）的无名会话取真正的首条消息，只读打开的带名称存档取名称。
+  const timestamp = new Date(Date.now() - 120_000).toISOString();
+  const write = async (sessionId, messages, name) => {
+    const entries = [{ type: "session", version: 3, id: sessionId, cwd: fixture.cwd, timestamp }];
+    let parentId = null;
+    messages.forEach((content, i) => { const entryId = `${sessionId}-${i}`; entries.push({ type: "message", id: entryId, parentId, timestamp, message: { role: i % 2 ? "assistant" : "user", content, timestamp: Date.now() } }); parentId = entryId; });
+    if (name) entries.push({ type: "session_info", id: sessionId + "-name", parentId, timestamp, name });
+    await writeFile(fixture.sessionPath(sessionId), entries.map(entry => JSON.stringify(entry)).join("\n") + "\n");
+  };
+  await write("long-unnamed", Array.from({ length: 80 }, (_, i) => i ? `第 ${i} 条` : "真正的第一条"));
+  await write("named-archive", ["存档里的首条消息", "回复"], "显式名称");
+  await byId(page, "refresh-tree").click();
+  for (const [sessionId, title] of [["long-unnamed", "真正的第一条"], ["named-archive", "显式名称"]]) {
+    const row = page.locator(`[data-node-id="pane:session:${sessionId}"]`);
+    await row.waitFor(); assert.equal(await row.locator(".session-label").textContent(), title);
+    await row.click();
+    await until(async () => (await chatId(page)) === sessionId);
+    await until(async () => (await byId(page, "session-title").textContent()) === title);
+  }
+  // 快照只带最后一页：首条消息不在已显示的消息中，标题栏仍是它。
+  await page.locator(`[data-node-id="pane:session:long-unnamed"]`).click();
+  await until(async () => (await chatId(page)) === "long-unnamed");
+  await page.locator(".messages").getByText("第 78 条", { exact: true }).waitFor();
+  assert.equal(await page.locator(".messages").getByText("真正的第一条", { exact: true }).count(), 0, "首条消息不在最后一页");
+  assert.equal(await byId(page, "session-title").textContent(), "真正的第一条");
+  // 读取更早的消息后标题不变。
+  await page.locator(".load-older").click();
+  await page.locator(".messages").getByText("第 28 条", { exact: true }).waitFor();
+  assert.equal(await byId(page, "session-title").textContent(), "真正的第一条");
 });

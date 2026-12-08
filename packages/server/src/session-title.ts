@@ -24,7 +24,6 @@ const IMAGE_LABEL = /\[Image #\d+\]/g;
 /**
  * 首条用户文本生成的短标题：去掉图片标签，取第一个非空行，连续空白压成一个空格，
  * 超过 TITLE_MAX_CHARS 个 Unicode 字符时截断并加“…”（按码点计，不拆开代理对）。没有剩余文字时返回空字符串。
- * 前端 packages/web/src/lib/title.ts 的 titleFromText 与此相同，修改时同步。
  */
 export function titleFromText(value: unknown): string {
   if (typeof value !== "string") return "";
