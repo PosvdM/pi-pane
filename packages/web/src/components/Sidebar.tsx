@@ -307,13 +307,14 @@ export function Sidebar() {
       <div class="session-list" data-testid="session-list">
         {errors.map(([source, s]) => <div key={source} class="error-text pad" data-testid="tree-error">{source === "pane" ? "" : pluginName(source) + "："}{s.error}</div>)}
         {empty && !loading && !errors.length && <div class="muted pad">还没有会话。</div>}
-        {projects.map((group) => <Project key={group.id} group={group} ctx={ctx} />)}
+        {/* 插件的根节点排在项目分组之前，位置不随会话数量下移（plugin-api.md“渲染”）。 */}
         {[...roots.entries()].map(([source, nodes]) => (
           <div key={source} class="project" data-testid="plugin-roots">
             <div class="project-head" title={`${pluginName(source)} 的节点`}><span class="project-name">{pluginName(source)}</span></div>
             {nodes.map((node) => <NodeRow key={node.id} node={node} depth={0} ctx={ctx} />)}
           </div>
         ))}
+        {projects.map((group) => <Project key={group.id} group={group} ctx={ctx} />)}
         {(orphans.length > 0 || orphanMore.count > 0 || orphanMore.unknown) && (
           <div class="project" data-testid="unassigned">
             <div class="project-head" title="所属主会话已不在列表中的插件节点"><span class="project-name">未归属</span></div>

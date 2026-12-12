@@ -370,7 +370,7 @@ test("HTTP 会话列表、快照与所有查询只返回 pane 类型", { timeout
     await utimes(file, new Date(0), new Date(0));
     const listed = async () => (await request(server, "/api/sessions")).value.sessions.find(row => row.id === "listed");
     let row = await listed(); assert.equal(row.hosted, false); assert.equal("status" in row, false);
-    assert.equal(row.sessionFile, file); assert.equal(row.title, firstText.slice(0, 200)); assert.equal(row.parentSessionFile, f.sessionPath("parent"));
+    assert.equal(row.sessionFile, file); assert.equal(row.title, firstText.slice(0, 40) + "…"); assert.equal(row.parentSessionFile, f.sessionPath("parent"));
     assert.equal(new Date(row.createdAt).toISOString(), row.createdAt); assert.equal(new Date(row.modifiedAt).toISOString(), row.modifiedAt);
     for (const field of ["path", "firstMessage", "allMessagesText", "created", "modified", "parentSessionPath"]) assert.equal(field in row, false);
     let state = await open(server, f, { sessionFile: file }); assert.equal(state.hosted, false); assert.equal("state" in state, false);

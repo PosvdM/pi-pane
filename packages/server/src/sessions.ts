@@ -19,7 +19,7 @@ import { SessionModel } from "./model.js";
 import { fileKey, PiStore, readSession, type Entry } from "./store.js";
 import { TrustDecisions } from "./trust.js";
 import { observeHostkit } from "./hostkit-cleanup.js";
-import { normalizeSessionName } from "./session-title.js";
+import { normalizeSessionName, sessionTitle } from "./session-title.js";
 import { catalogEntry, toMainSessionInfo, toStoredSession, type CatalogEntry, type LiveSession, type StoredSession } from "./session-catalog.js";
 import { claim, emptyMirror, reconcile, removed, restore, type QueueMirror } from "./queue-mirror.js";
 
@@ -168,7 +168,9 @@ export class Sessions {
     });
   }
   private view(session: HostedSession): PaneSessionView {
-    return { ...session.model.snapshot(), cwd: session.cwd, sessionFile: session.file, hosted: session.handle?.acceptingInput === true,
+    // 标题与侧栏同一来源：会话目录的名称和首条文本（session-catalog.ts），不取快照这一页的条目。
+    const entry = this.catalogEntry(session.id);
+    return { ...session.model.snapshot(), cwd: session.cwd, sessionFile: session.file, title: entry ? sessionTitle(entry.name, entry.firstText, "") : "", hosted: session.handle?.acceptingInput === true,
       ...(session.state ? { state: toPaneState(session.state) } : {}), projectTrusted: session.state?.projectTrusted, holds: [...session.holds.values()] };
   }
   snapshot(id: string): PaneSessionView { return this.view(this.record(id)); }
