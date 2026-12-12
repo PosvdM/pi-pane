@@ -379,6 +379,8 @@ test("重绑定复制出的旧记录不继承 syncing，重新托管后真正取
   const sessions = Object.create(Sessions.prototype); sessions.assets = new AssetStore("unused");
   sessions.records = new Map(); sessions.files = new Map(); sessions.watch = () => {};
   sessions.pluginHolds = new Map(); sessions.mainListeners = new Set(); sessions.storedById = new Map();
+  // 会话的 cwd 已是已知项目，rebind 不写 state.json。
+  sessions.projects = new Set([process.cwd()]);
   const gate = deferred(); const file = path.resolve("sync-source.jsonl"); const destination = path.resolve("sync-target.jsonl");
   const handle = { acceptingInput: true, send: async () => { await gate.promise; return { data: { entries: [] } }; } };
   const source = { id: "source", file, cwd: process.cwd(), model: new SessionModel({ source: "pane", id: "source" }, sessions.assets),
