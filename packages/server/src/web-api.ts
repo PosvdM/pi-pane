@@ -11,7 +11,7 @@ export interface PaneSessionListItem {
   id: string;                      // pi 会话 id
   cwd: string;
   name?: string;                   // 用户设置的会话名称
-  title: string;                   // 首条用户消息的前 200 个字符；没有时为空字符串
+  title: string;                   // 首条用户文本的短标题：去掉图片标签后第一个非空行，压缩空白，超过 40 个码点截断加“…”（session-title.ts）；没有剩余文字时为空字符串
   createdAt: string;               // ISO 时间
   modifiedAt: string;              // ISO 时间
   messageCount: number;
@@ -30,7 +30,7 @@ export interface PaneSessionNodeInfo {
   cwd: string;
   modifiedAt?: string;             // 会话内容的修改时间（ISO），打开和订阅不改变它
   stored: boolean;                 // 存储目录中已有该会话
-  untitled: boolean;               // 没有名称，也没有首条用户文本
+  untitled: boolean;               // 没有名称，首条用户文本也得不到标题（没有文本，或只有图片标签和空白）
 }
 
 export type PaneThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
