@@ -1,4 +1,4 @@
-// 浏览器插件界面测试用的插件：树（含挂在主会话下的节点和冷历史）、插件会话、动作、持久表单、横幅、通知、面板和自定义消息。
+// 浏览器插件界面测试用的插件：树（含挂在主会话下的节点和冷历史）、插件会话、动作、持久表单、横幅、通知、面板（含 steps 和分页的 timeline）和自定义消息。
 // 与服务端同进程加载，测试通过 globalThis.__uiPlugin 驱动它。
 const EPOCH = "ui-tree";
 const STREAM = "ui-stream";
@@ -21,6 +21,22 @@ export default function createPlugin() {
   let noteRelease;
   let sendRelease;
   let branches = 0;
+  let panelRevision = 1;
+  // 会议进度（steps）和讨论板（timeline）：control.meeting() 加入节点后适用。
+  let steps = { type: "steps", title: "评审会议", steps: [], progress: { current: 0, total: 3 } };
+  const board = { items: [], pageSize: 5, mode: "ok", calls: [], release: undefined };
+  const cursorOf = (id) => "游标/" + Buffer.from(id).toString("base64");
+  const boardPage = (page) => {
+    let pool = board.items;
+    if (page) {
+      const at = pool.findIndex((item) => cursorOf(item.id) === page.before);
+      if (at < 0) throw new Error("游标无效");
+      pool = pool.slice(0, at);
+    }
+    const items = pool.slice(-(page?.limit ?? board.pageSize));
+    const more = pool.length > items.length;
+    return { type: "timeline", items: structuredClone(items), hasMoreBefore: more, ...(more ? { beforeCursor: cursorOf(items[0].id) } : {}) };
+  };
 
   const node = (id, extra) => ({ id, source: "uitest", kind: "session", parentId: null, title: id, status: "idle", availability: "online",
     hasChildren: false, sortKey: id, revision, capabilities: ["open", "subscribe"], ...extra });
@@ -97,6 +113,25 @@ export default function createPlugin() {
     banner(banner) { ctx.setBanner(banner); }, clearBanner(id) { ctx.clearBanner(id); },
     notify(notification) { ctx.notify({ source: "uitest", ...notification }); },
     panelChanged(update) { ctx.panelChanged(update); },
+    board,
+    /** 加入进行中的会议分组和其下的讨论板资源节点（都是热节点，推送后直接显示）。 */
+    meeting() {
+      upsert(node("uitest:group:meeting", { kind: "group", title: "评审会议", status: "running", hasChildren: true, childCount: 1, sortKey: "5", resourceRef: { source: "uitest", type: "meeting", id: "m1" } }));
+      upsert(node("uitest:resource:board", { kind: "resource", parentId: "uitest:group:meeting", title: "讨论板", lastActivityAt: now(), sortKey: "9", resourceRef: { source: "uitest", type: "board", id: "b1" } }));
+    },
+    /** 只推送 panelChanged，修订号接着插件自己的计数。 */
+    touchPanel(panelId, nodeId) { ctx.panelChanged({ panelId, revision: ++panelRevision, ...(nodeId ? { nodeId } : {}) }); },
+    /** 换掉会议进度并推送 panelChanged。 */
+    setSteps(value) { steps = { type: "steps", ...value }; ctx.panelChanged({ panelId: "uitest.meeting", revision: ++panelRevision, nodeId: "uitest:group:meeting" }); },
+    /** 讨论板追加 n 条；notify 为 false 时不推送 panelChanged。 */
+    boardAdd(n, { notify = true, extra = {} } = {}) {
+      for (let i = 0; i < n; i++) {
+        const seq = board.items.length + 1;
+        board.items.push({ id: "entry-" + seq, seq, badge: seq % 2 ? "发言" : "纪要", author: seq % 2 ? "席位甲" : "书记",
+          markdown: "条目 " + seq + " 的**正文**\n\n第二段\n\n第三段", time: new Date(Date.UTC(2026, 0, 1, 0, seq)).toISOString(), ...extra });
+      }
+      if (notify) ctx.panelChanged({ panelId: "uitest.timeline", revision: ++panelRevision, nodeId: "uitest:resource:board" });
+    },
     releaseSlow() { slowRelease?.(); },
     /** 下一次取快照失败的次数（模拟后台离线）。 */
     failSnapshots: 0,
@@ -186,13 +221,25 @@ export default function createPlugin() {
     },
     panels: {
       list: () => [
+        { id: "uitest.meeting", source: "uitest", title: "会议进度", placement: "node", appliesTo: { kinds: ["group"], resourceTypes: ["meeting"] }, revision: 1 },
+        { id: "uitest.timeline", source: "uitest", title: "讨论板", placement: "node", appliesTo: { kinds: ["resource"], resourceTypes: ["board"] }, revision: 1 },
         { id: "uitest.detail", source: "uitest", title: "任务详情", placement: "node", revision: 1 },
         { id: "uitest.board", source: "uitest", title: "测试看板", placement: "sidebar", badgeCount: 2, revision: 1 },
         { id: "uitest.future", source: "uitest", title: "将来的面板", placement: "node", appliesTo: { kinds: ["group"] }, revision: 1 },
         { id: "uitest.checklist", source: "uitest", title: "任务清单", placement: "node", appliesTo: { kinds: ["session"], sources: ["uitest"] }, revision: 1 },
         { id: "uitest.main", source: "uitest", title: "主会话面板", placement: "node", appliesTo: { kinds: ["session"], sources: ["pane"] }, revision: 1 },
       ],
-      async content(panelId, nodeId) {
+      async content(panelId, nodeId, page) {
+        if (panelId === "uitest.meeting") return structuredClone(steps);
+        if (panelId === "uitest.timeline") {
+          // 加载更多（带 page）按 board.mode 返回：ok 正常；fail 抛错；hang 一直不返回（宿主超时）；hold 等 board.release()；invalid 返回其他类型。
+          board.calls.push(page ? structuredClone(page) : null);
+          if (page && board.mode === "fail") throw new Error("讨论板服务不可用");
+          if (page && board.mode === "hang") await new Promise(() => {});
+          if (page && board.mode === "hold") await new Promise((resolve) => { board.release = resolve; });
+          if (page && board.mode === "invalid") return { type: "list", items: [] };
+          return boardPage(page);
+        }
         if (panelId === "uitest.detail") return { type: "keyValue", rows: [{ key: "节点", value: nodeId ?? "" }, { key: "状态", value: nodes.get(nodeId)?.status ?? "" }] };
         if (panelId === "uitest.board") return { type: "list", items: [{ id: "row1", title: "看板条目", nodeId: "uitest:session:a", actions: ["uitest.retry"] }] };
         if (panelId === "uitest.checklist") return { type: "list", items: [{ id: "row1", title: "清单条目", actions: ["uitest.retry"] }] };
