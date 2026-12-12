@@ -104,6 +104,18 @@ export class Sessions {
   async reextractBlobs(): Promise<void> {
     for (const session of this.records.values()) this.assets.detach((await readSession(session.file)).entries);
   }
+  /**
+   * 登记已知项目并写入 state.json 的 knownProjects。列表除了扫描会话根目录，还按这些项目各自的 sessionDir 读取，
+   * 项目专用目录不在根目录下时只有登记过的项目能列出。内存中的登记立即生效，写文件在状态队列里依次进行。
+   */
+  private async rememberProject(cwd: string): Promise<void> {
+    this.projects.add(cwd);
+    await this.stateQueue.run(async () => {
+      this.state.knownProjects = [...this.projects];
+      const target = path.join(this.options.home, "state.json"); const temporary = target + "." + randomUUID() + ".tmp";
+      await writeFile(temporary, JSON.stringify(this.state), { mode: 0o600 }); await rename(temporary, target);
+    });
+  }
   private record(id: string): HostedSession { const session = this.records.get(id); assert(session, "sessionMissing", "会话不存在", 404); return session; }
   open(input: { cwd: string; sessionFile?: string; fork?: boolean }): Promise<any> {
     return this.inflight.run("sessions.open", () => this.performOpen(input));
@@ -113,12 +125,7 @@ export class Sessions {
     assert(!this.closing, "serverStopping", "服务端正在关闭", 503);
     assert(typeof input.cwd === "string" && path.isAbsolute(input.cwd), "invalidCwd", "项目目录必须为绝对路径");
     const cwd = await import("node:fs/promises").then((fs) => fs.realpath(input.cwd));
-    this.projects.add(cwd);
-    await this.stateQueue.run(async () => {
-      this.state.knownProjects = [...this.projects];
-      const target = path.join(this.options.home, "state.json"); const temporary = target + "." + randomUUID() + ".tmp";
-      await writeFile(temporary, JSON.stringify(this.state), { mode: 0o600 }); await rename(temporary, target);
-    });
+    await this.rememberProject(cwd);
     const directory = await this.store.sessionDir(cwd); await mkdir(directory, { recursive: true });
     let file = input.sessionFile ?? path.join(directory, `${new Date().toISOString().replace(/[:.]/g, "-")}_${randomUUID()}.jsonl`);
     assert(path.isAbsolute(file), "invalidSessionFile", "会话文件必须为绝对路径");
@@ -456,10 +463,23 @@ export class Sessions {
         this.records.set(session.id, session); this.files.set(fileKey(session.file), session); this.watch(session.file);
       }
     }
-    session.state = state; this.setName(session, state.sessionName); session.cwd = state.cwd ?? session.cwd; session.model.readonly = false; session.model.readonlyReason = undefined;
+    session.state = state; this.setName(session, state.sessionName); session.cwd = state.cwd ?? session.cwd;
+    // 进程内切换可能进入 pane 没有打开过的项目：登记后列表才会读取它的专用会话目录，重启后也能找到。
+    // 内存中的登记立即生效；写 state.json 登记为在途工作，关闭服务端时等它结束。
+    // 写入失败不影响重绑定，只记诊断，下一次写入会带上内存中的全部项目。
+    if (path.isAbsolute(session.cwd) && !this.isKnownProject(session.cwd)) {
+      const model = session.model; const cwd = session.cwd;
+      this.projects.add(cwd);
+      void this.inflight.run("sessions.rememberProject", () => this.rememberProject(cwd)).catch((error) => model.emit({ type: "pane_diagnostic", message: `无法登记项目目录 ${cwd}：${String(error)}` }));
+    }
+    session.model.readonly = false; session.model.readonlyReason = undefined;
     session.model.reset(data.entries as Entry[], data.leafId); session.model.control("idle", "idle", undefined, true); session.recentExternal = false;
     session.queued = emptyMirror(); session.drafts.clear();
     this.mainChanged(); return session;
+  }
+  private isKnownProject(cwd: string): boolean {
+    if (this.projects.has(cwd)) return true;
+    const key = fileKey(cwd); for (const project of this.projects) if (fileKey(project) === key) return true; return false;
   }
   private receive(session: HostedSession, event: any): void {
     session.lastActive = Date.now();

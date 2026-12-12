@@ -118,11 +118,13 @@ test("会话根目录里的旧会话仍能列出、打开、继续写入，fork 
 
 // pi 1.5–1.7 在进程内切换后把新会话建在目标文件所在的目录，1.8 沿用拉起时的 --session-dir；
 // pane 在每次就绪时把新建目录改为按当前 cwd 算出的目录，各版本一致。
+// 每种情况的目标项目都是 pane 没有打开过的新目录，列表只能靠进程内切换时登记的已知项目找到专用目录里的会话。
 test("扩展在进程内切换到另一项目的会话后，/new 建的会话写入该项目的会话目录并能列出", { timeout: 300000 }, async () => {
   const fixture = await piFixture(reply); const env = withoutSessionDir(fixture); let server;
   try {
-    const other = path.join(fixture.root, "cwd-b"); await mkdir(other, { recursive: true });
-    await writeFile(path.join(fixture.agentDir, "trust.json"), JSON.stringify({ [fixture.cwd]: true, [other]: true }));
+    const others = [0, 1, 2].map((index) => path.join(fixture.root, `cwd-b${index}`));
+    for (const other of others) await mkdir(other, { recursive: true });
+    await writeFile(path.join(fixture.agentDir, "trust.json"), JSON.stringify(Object.fromEntries([fixture.cwd, ...others].map((cwd) => [cwd, true]))));
     const cases = [
       // 源项目的专用目录不在全局扫描范围内；修复前 /new 的会话写进这里，按两个项目都列不出来。
       { name: "源项目有专用目录，目标项目用默认目录", source: path.join(fixture.root, "a-sessions"), target: undefined },
@@ -131,6 +133,7 @@ test("扩展在进程内切换到另一项目的会话后，/new 建的会话写
       { name: "目标文件位于源项目的专用目录", source: path.join(fixture.root, "a-sessions"), target: undefined, fileInSource: true },
     ];
     for (const [index, item] of cases.entries()) {
+      const other = others[index];
       for (const [cwd, sessionDir] of [[fixture.cwd, item.source], [other, item.target]]) {
         await mkdir(path.join(cwd, ".pi"), { recursive: true });
         await writeFile(path.join(cwd, ".pi", "settings.json"), JSON.stringify(sessionDir ? { sessionDir } : {}));
@@ -156,14 +159,17 @@ test("扩展在进程内切换到另一项目的会话后，/new 建的会话写
       const sent = await control(server, fresh, { type: "prompt", message: item.name }); assert.equal(sent.code, 200, JSON.stringify(sent));
       const done = await until(async () => { const s = await snapshot(server, record.id); return s.status === "idle" && s.entries.filter((e) => e.type === "message").length >= 2 && s; }, 20000);
       assert.equal(fileKey(path.dirname(done.sessionFile)), fileKey(targetDir), item.name); assert.match(await readFile(done.sessionFile, "utf8"), new RegExp(item.name));
+      // 列表不先打开目标项目：重启前后都要列出新会话。
+      const listed = async (when) => {
+        const rows = (await request(server, "/api/sessions")).value.sessions;
+        const row = rows.find((candidate) => fileKey(candidate.sessionFile) === fileKey(done.sessionFile));
+        assert.ok(row, `${item.name}（${when}）：列表中没有 ${done.sessionFile}`); assert.equal(fileKey(row.cwd), fileKey(other), item.name);
+      };
+      await listed("重启前");
       await control(server, done, { type: "close" });
       await server.close(); server = undefined;
-      // 重启后列出：目标项目不在已知项目里，专用目录也要能被找到时先打开一次目标项目。
       server = await startServer(fixture, { env });
-      await open(server, { ...fixture, cwd: other });
-      const rows = (await request(server, "/api/sessions")).value.sessions;
-      const row = rows.find((candidate) => fileKey(candidate.sessionFile) === fileKey(done.sessionFile));
-      assert.ok(row, `${item.name}：列表中没有 ${done.sessionFile}`); assert.equal(fileKey(row.cwd), fileKey(other), item.name);
+      await listed("重启后");
       await server.close(); server = undefined;
     }
   } finally { await server?.close(); await fixture.cleanup(); }
