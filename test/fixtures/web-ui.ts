@@ -20,6 +20,7 @@ export default function(pi) {
     else if (kind === "name") pi.setSessionName(value);
   } });
   pi.registerCommand("pane-web-cancel-transitions", { handler: async () => { cancelTransitions = true; } });
+  pi.registerCommand("pane-web-allow-transitions", { handler: async () => { cancelTransitions = false; } });
   pi.registerCommand("pane-web-dialog", { handler: async (args, ctx) => {
     const [kind, timeout] = args.split(" ");
     const options = timeout ? { timeout: Number(timeout) } : undefined;

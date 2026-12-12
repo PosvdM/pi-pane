@@ -27,12 +27,14 @@ async function holdControl(page, nth = 1) {
   });
   return state;
 }
-/** 写一个已存档的会话文件（修改时间在一小时前，打开后可以发送）。 */
+/** 写一个已存档的会话文件（修改时间在一小时前，打开后可以发送）。助手消息带 usage，与 pi 写入的一致（pi 的会话统计要读它）。 */
 async function archived(fixture, id, messages, name) {
   const timestamp = new Date(Date.now() - 3_600_000).toISOString();
   const entries = [{ type: "session", version: 3, id, cwd: fixture.cwd, timestamp }];
   let parentId = null;
-  messages.forEach((content, i) => { const entryId = `${id}-${i}`; entries.push({ type: "message", id: entryId, parentId, timestamp, message: { role: i % 2 ? "assistant" : "user", content: i % 2 ? [{ type: "text", text: content }] : content, timestamp: Date.now() } }); parentId = entryId; });
+  messages.forEach((content, i) => { const entryId = `${id}-${i}`; entries.push({ type: "message", id: entryId, parentId, timestamp, message: i % 2
+    ? { role: "assistant", content: [{ type: "text", text: content }], stopReason: "stop", usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, timestamp: Date.now() }
+    : { role: "user", content, timestamp: Date.now() } }); parentId = entryId; });
   if (name) entries.push({ type: "session_info", id: id + "-name", parentId, timestamp, name });
   const file = fixture.sessionPath(id);
   await writeFile(file, entries.map(entry => JSON.stringify(entry)).join("\n") + "\n");
@@ -120,9 +122,10 @@ test("#42 冷启动跟随新会话后、拒绝响应到达前刷新页面：刷�
   const held = await holdControl(page);
   const { provisional, followed } = await coldStart(page, fixture, "刷新前发出的第一条");
   await until(() => held.arrived);
-  await page.unroute("**/api/sessions/*/control");
+  // 拦截保留到刷新之后：实测先撤销拦截再刷新时，旧页面在卸载前收到了拒绝响应、按确定失败放回，走不到刷新后取回的路径。
   await page.reload(); await byId(page, "sidebar").waitFor();
   held.release();
+  await page.unroute("**/api/sessions/*/control");
   await until(async () => (await chatId(page)) === followed);
   await restored(page, "刷新前发出的第一条");
   await byId(page, "restored-notice").waitFor();
@@ -146,9 +149,9 @@ test("#42 冷启动的替换事件和拒绝响应都没到时刷新页面：刷�
   await trustWhile(page, async () => held.arrived);
   assert.equal(await chatId(page), provisional, "刷新前还在原会话");
   holding = false;
-  await page.unroute("**/api/sessions/*/control");
   await page.reload(); await byId(page, "sidebar").waitFor();
   held.release();
+  await page.unroute("**/api/sessions/*/control");
   await until(async () => { const id = await chatId(page); return id !== null && id !== provisional; });
   await restored(page, "未跟随就刷新");
   assert.deepEqual(await recordsOf(page, provisional), []);
@@ -174,7 +177,9 @@ test("#42 冷启动跟随新会话后切到别的会话，拒绝响应才到：�
 });
 
 test("#42 冷启动发送成功后，另一标签页在同一会话执行 /new：本页不跟随，草稿留在原会话", { timeout: 120_000 }, async t => {
-  const s = await setup(t, { fallback: { segments: [{ type: "text", text: "好的" }] } }); if (!s) return;
+  // 另一标签页的 /new 先使控制 revision 变化，本页 200 毫秒后查询状态（session.ts 的 scheduleStateRefresh），这时原会话的进程正在换绑，
+  // 服务端回 409 notHosted，前端忽略这次查询。main 上同样如此，与本页是否跟随无关，所以只放行这个会话的状态查询的 409。
+  const s = await setup(t, { fallback: { segments: [{ type: "text", text: "好的" }] } }, { allowedErrors: [/status of 409 \(Conflict\) @ \S+\/api\/sessions\/kept\/query$/] }); if (!s) return;
   const { page, fixture } = s;
   await archived(fixture, "kept", ["已有的会话", "回复"]);
   await byId(page, "refresh-tree").click(); await row(page, "kept").click();
