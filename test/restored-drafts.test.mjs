@@ -242,6 +242,30 @@ test("在途提交：送达后丢弃，失败原样放回、结果无法确认�
   detachBack();
 });
 
+test("在途提交：指定放回的会话时交给该会话，原会话的在途记录照常删除（冷启动换了会话 id，#42）", async () => {
+  const storage = new MemoryStorage(); const locks = fakeLocks();
+  const old = composer(); const detachOld = attachComposer("A", old.handle);
+  // 新会话的输入框还在加载：存成新会话的待放回记录，挂载时取走。
+  const pending = beginSubmit(storage, "A", image("p"), locks);
+  finishSubmit(storage, pending, "failed", "B");
+  assert.deepEqual(old.received, [], "不放回原会话");
+  assert.deepEqual(flightKeys(storage, "A"), []);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.ok(!locks.held.has(pending.key), "结束后释放锁");
+  assert.equal(batchKeys(storage, "A").length, 0);
+  assert.equal(batchKeys(storage, "B").length, 1);
+  const fresh = composer(); const detachFresh = attachComposer("B", fresh.handle);
+  takePending(storage, "B");
+  assert.deepEqual(fresh.received, [[sure(image("p"))]]);
+  // 新会话的输入框已挂载：直接放回，结果无法确认时标记归属不明。
+  const unknown = beginSubmit(storage, "A", text("结果未知"), locks);
+  finishSubmit(storage, unknown, "unknown", "B");
+  assert.deepEqual(fresh.received.at(-1), [unsure(text("结果未知"))]);
+  assert.deepEqual(old.received, []);
+  assert.deepEqual(flightKeys(storage, "A"), []);
+  detachFresh(); detachOld();
+});
+
 test("在途提交：页面关闭后遗留的记录按结果无法确认放回，仍有页面等待的记录不动", async () => {
   const storage = new MemoryStorage(); const locks = fakeLocks();
   const a = composer(); const detach = attachComposer("A", a.handle);
