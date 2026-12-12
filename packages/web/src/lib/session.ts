@@ -46,14 +46,15 @@ export function switchedTo(requestId: string): string | undefined { return findS
 export function stillHere(requestId: string, origin: number): boolean { return nav === origin || followedNav.get(requestId) === nav; }
 
 /**
- * 原会话 from 的快照显示托管进程已切换（replacedBy）时，判断是不是本页自己的切换：replacedBy.requestId 在本页的登记中且发自 from，
- * 或本浏览器在 from 下有这次请求的在途提交（发出请求的页面已刷新或关闭）。是时返回 requestId，否则返回 undefined。
- * 其他标签页或扩展引起的切换不跟随，只显示“此会话的进程已切换到另一个会话”的横幅。
+ * 原会话 from 的快照显示托管进程已切换（replacedBy）时，判断是不是本页自己、尚未跟随的切换：replacedBy.requestId 在本页的登记中、
+ * 发自 from 且还没有记下切换到的会话，或本浏览器在 from 下有这次请求的在途提交（发出请求的页面已刷新或关闭）。是时返回 requestId，否则返回 undefined。
+ * 其他标签页或扩展引起的切换不跟随，只显示“此会话的进程已切换到另一个会话”的横幅。已经跟随过的切换也只显示横幅：
+ * 用户跟随后回到原会话（例如从侧栏打开后刷新页面）时停在原会话。
  */
 function ownSwitch(from: string, view: PaneSessionView): string | undefined {
   const requestId = view.replacedBy?.requestId; if (!requestId || view.replacedBy!.newRef.id === from) return undefined;
   const record = findSwitch(switchStore(), requestId);
-  if (record) return record.from === from ? requestId : undefined;
+  if (record) return record.from === from && record.to === undefined ? requestId : undefined;
   if (!hasFlight(localStorage, from, requestId)) return undefined;
   rememberSwitch(switchStore(), requestId, from, true);
   return requestId;

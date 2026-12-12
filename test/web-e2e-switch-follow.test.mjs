@@ -47,6 +47,17 @@ test("本页执行 /new、/clone、/fork：按这次请求的 requestId 跟随�
     assert.deepEqual([original.replacedBy?.newRef.id, original.replacedBy?.requestId], [to, requestId], `${command}：原会话快照的 replacedBy`);
     await until(async () => !(await byId(page, "composer").getAttribute("aria-busy")));
     assert.equal(await composerText(page), "", `${command} 后新会话的输入框是空的`);
+    // 已跟随过的切换不再自动跳转：从侧栏回到原会话并刷新页面（按 lastSession 重新打开原会话）后，停在原会话并显示切换横幅。
+    await byId(page, "refresh-tree").click();
+    await page.locator(`[data-node-id="pane:session:${from}"]`).click();
+    await until(async () => (await chatId(page)) === from);
+    await page.reload(); await byId(page, "sidebar").waitFor();
+    await until(async () => (await chatId(page)) === from);
+    await byId(page, "replaced-banner").waitFor();
+    await page.waitForTimeout(1_000);
+    assert.equal(await chatId(page), from, `${command}：刷新后仍在原会话`);
+    await byId(page, "replaced-banner").getByRole("button", { name: "打开新会话" }).click();
+    await until(async () => (await chatId(page)) === to);
     if (command !== "/fork") {
       // 下一轮 /fork 需要一条用户消息：在新会话中发一条。
       const replies = await byId(page, "assistant-message").count();
