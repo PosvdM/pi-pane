@@ -13,14 +13,23 @@ import { Modal } from "./Dialogs.tsx";
 
 const close = () => overlay.set(null);
 
-async function conflictAware(command: Parameters<typeof control>[0], label: string): Promise<boolean> {
+/** 切换模型或思考级别。成功时返回 null；失败时提示并返回错误文字，由弹层显示在弹层内（提示列在遮罩之下）。 */
+async function conflictAware(command: Parameters<typeof control>[0], label: string): Promise<string | null> {
   const outcome = await control(command);
-  if (outcome.ok) { toast(label); return true; }
+  if (outcome.ok) { toast(label); return null; }
   if (outcome.error.code === "revisionChanged") {
     const latest = current.get()?.model?.view.state;
-    toast(`另一个标签页刚刚修改了会话状态（当前模型 ${latest?.model ? `${latest.model.provider}/${latest.model.id}` : "未知"}，思考 ${latest?.thinkingLevel ?? "未知"}），请确认后重新选择`, "warning");
-  } else toast(outcome.error.message, "error");
-  return false;
+    const text = `另一个标签页刚刚修改了会话状态（当前模型 ${latest?.model ? `${latest.model.provider}/${latest.model.id}` : "未知"}，思考 ${latest?.thinkingLevel ?? "未知"}），请确认后重新选择`;
+    toast(text, "warning");
+    return text;
+  }
+  toast(outcome.error.message, "error");
+  return outcome.error.message;
+}
+
+/** 弹层内操作失败的错误文字，一直显示到下一次操作或关闭弹层。 */
+function ActionError({ text }: { text: string | null }) {
+  return text ? <div class="dialog-error" data-testid="action-error" role="alert">{text}</div> : null;
 }
 
 /**
@@ -54,18 +63,20 @@ function ModelPicker() {
   const loaded = useLoad(async () => (await query("models"))?.models ?? []);
   const models = loaded.value;
   const [filter, setFilter] = useState("");
+  const [failed, setFailed] = useState<string | null>(null);
   const state = useStore(current);
   const active = state?.model?.view.state?.model;
   const shown = (models ?? []).filter((m) => `${m.provider}/${m.id} ${m.name}`.toLowerCase().includes(filter.toLowerCase()));
   return (
     <Modal title="选择模型" onClose={close} testid="model-picker">
       <input class="text-input" placeholder="筛选" value={filter} onInput={(e) => setFilter(e.currentTarget.value)} autoFocus />
+      <ActionError text={failed} />
       <div class="options scroll">
         {loaded.error ? <LoadError what="模型列表" error={loaded.error} retry={loaded.retry} /> : !models && <div class="muted">加载中…</div>}
         {models?.length === 0 && <div class="muted">没有可用的模型。</div>}
         {shown.map((m) => (
           <button key={m.provider + m.id} class={"option" + (active?.provider === m.provider && active.id === m.id ? " active" : "")}
-            onClick={async () => { if (await conflictAware({ type: "set_model", provider: m.provider, modelId: m.id }, `已切换到 ${m.name}`)) close(); }}>
+            onClick={async () => { setFailed(null); const error = await conflictAware({ type: "set_model", provider: m.provider, modelId: m.id }, `已切换到 ${m.name}`); if (error) setFailed(error); else close(); }}>
             <span>{m.name}</span><span class="muted small">{m.provider}/{m.id}{m.images ? " · 图片" : ""}{m.reasoning ? " · 思考" : ""}</span>
           </button>
         ))}
@@ -78,10 +89,14 @@ const LEVELS: PaneThinkingLevel[] = ["off", "minimal", "low", "medium", "high", 
 function ThinkingPicker() {
   const state = useStore(current);
   const level = state?.model?.view.state?.thinkingLevel;
+  const [failed, setFailed] = useState<string | null>(null);
   return (
     <Modal title="思考级别" onClose={close} testid="thinking-picker">
+      <ActionError text={failed} />
       <div class="options">
-        {LEVELS.map((l) => <button key={l} class={"option" + (l === level ? " active" : "")} onClick={async () => { if (await conflictAware({ type: "set_thinking_level", level: l }, `思考级别：${l}`)) close(); }}>{l}</button>)}
+        {LEVELS.map((l) => <button key={l} class={"option" + (l === level ? " active" : "")} onClick={async () => {
+          setFailed(null); const error = await conflictAware({ type: "set_thinking_level", level: l }, `思考级别：${l}`); if (error) setFailed(error); else close();
+        }}>{l}</button>)}
       </div>
       <p class="muted small">xhigh、max 只在模型支持时可用。</p>
     </Modal>
@@ -165,6 +180,7 @@ function PluginSettings() {
   const state = useStore(plugins);
   const loaded = useLoad<BannerState[]>(removableBanners);
   const leftover = loaded.value;
+  const [failed, setFailed] = useState<string | null>(null);
   if (!state.list.length && !leftover?.length && !loaded.error) return null;
   return (
     <section>
@@ -177,13 +193,15 @@ function PluginSettings() {
       {leftover && leftover.length > 0 && (
         <>
           <p class="muted small">以下横幅的来源插件已从配置中移除，不会再有人清除。确认不再需要后可以手动移除，服务端会记录这次操作。</p>
+          <ActionError text={failed} />
           {leftover.map((b) => (
             <div key={b.source + b.id} class="row" data-testid="leftover-banner">
               <span class="session-label">{b.title}<span class="src-tag">{b.source}</span></span>
               <button class="btn danger small-btn" data-testid="remove-banner" onClick={async () => {
                 const answer = await ask("移除横幅", `确定移除“${b.title}”？来源插件 ${b.source} 已不在配置中，移除后无法恢复。`, [{ label: "取消", value: "no" }, { label: "移除", value: "yes", danger: true }]);
                 if (answer !== "yes") return;
-                try { await removeBanner(b.source, b.id); toast("已移除横幅"); } catch (e) { toast((e as Error).message, "error"); }
+                setFailed(null);
+                try { await removeBanner(b.source, b.id); toast("已移除横幅"); } catch (e) { toast((e as Error).message, "error"); setFailed(`移除“${b.title}”失败：${(e as Error).message}`); }
                 loaded.retry();
               }}>移除</button>
             </div>

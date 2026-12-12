@@ -163,6 +163,8 @@ function FormBody({ form, onSubmit, onCancel, busy, error, updated, aside }: {
 export function FormDialog() {
   const open = useStore(openForm);
   const busy = useStore(formBusy);
+  // “查询结果”没有成功时的错误显示在弹窗内（提示列在遮罩之下），按表单归属，再次查询时清除。
+  const [queryFailed, setQueryFailed] = useState<{ key: string; text: string } | null>(null);
   if (!open) return null;
   const { form } = open;
   if (!open.persistent) {
@@ -176,13 +178,17 @@ export function FormDialog() {
   // 本弹窗发出的提交在途时保留表单内容（失败时可以改了再交）；关闭后重开的弹窗只显示进度，不能用新的幂等键再交一次。
   if (state && !(state.state === "submitting" && open.submitting)) {
     const query = async () => {
-      const close = await queryForm(form);
-      if (close && openForm.get()?.key === open.key) openForm.set(null);
+      setQueryFailed(null);
+      const result = await queryForm(form);
+      if (!result) return;
+      if (result.error) setQueryFailed({ key: open.key, text: result.error });
+      if (result.close && openForm.get()?.key === open.key) openForm.set(null);
     };
     return (
       <Shell testid="form-dialog" title={form.title} aside={later}>
         <p data-testid="form-busy">{state.state === "unknown" ? "提交结果未知：请求超时或连接中断，操作可能仍在进行。"
           : state.state === "submitting" ? "正在提交，请稍候。" : state.message ?? "已提交，正在处理（可能在等待确认）。"}</p>
+        {queryFailed?.key === open.key && <div class="dialog-error" data-testid="form-query-error" role="alert">{queryFailed.text}</div>}
         {state.state !== "submitting" && <div class="modal-actions"><button class="btn" data-testid="form-query" onClick={() => void query()}>查询结果</button></div>}
       </Shell>
     );
