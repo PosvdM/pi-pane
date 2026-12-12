@@ -333,3 +333,36 @@ body.resizing { cursor: col-resize; user-select: none; }
   .layout:not(.no-sidebar) .sidebar { position: fixed; z-index: 25; width: 280px; height: 100%; visibility: visible; }
   .sidebar-resizer { display: none; }
 }
+
+/* steps 与 timeline 面板（Panels.tsx、StepsPanel.tsx、TimelinePanel.tsx） */
+.steps-title { font-weight: 600; margin-bottom: 6px; }
+.steps-progress { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.steps-progress progress { flex: 1; height: 6px; accent-color: var(--accent); }
+.steps-list { list-style: none; margin: 0; padding: 0; }
+.step { display: flex; gap: 8px; padding: 6px 4px; border-bottom: 1px solid var(--line); }
+.step-mark { width: 14px; flex: none; text-align: center; color: var(--muted); }
+.step-main { flex: 1; min-width: 0; }
+.step-head { display: flex; align-items: baseline; gap: 6px; }
+.step-title { overflow-wrap: anywhere; }
+.step-status { font-size: 11px; color: var(--muted); white-space: nowrap; }
+.step.st-active .step-mark, .step.st-active .step-status { color: var(--accent); }
+.step.st-active .step-title { font-weight: 600; }
+.step.st-done .step-mark { color: var(--ok); }
+.step.st-failed .step-mark, .step.st-failed .step-status { color: var(--danger); }
+.step.st-skipped .step-title { color: var(--muted); text-decoration: line-through; }
+.step .md { font-size: 13px; color: var(--muted); }
+.panel-body:has(> .timeline-wrap) { display: flex; flex-direction: column; overflow: hidden; padding: 0; }
+.timeline-wrap { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.timeline { flex: 1; min-height: 0; overflow-y: auto; overflow-anchor: none; padding: 6px 12px 10px; }
+.side-panel .timeline { max-height: 30vh; }
+.timeline-more { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 4px 0 8px; }
+.tl-item { padding: 6px 4px; border-bottom: 1px solid var(--line); transition: background .3s; }
+.tl-item.flash { background: var(--accent-soft); }
+.tl-head { display: flex; align-items: center; gap: 6px; font-size: 12px; }
+.tl-seq { color: var(--muted); font-family: var(--mono); }
+.tl-author { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tl-note { font-size: 12px; color: var(--warn); margin-top: 2px; }
+.tl-item .md { font-size: 13px; overflow-wrap: anywhere; }
+.tl-refs { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.tl-refs .chip-btn:disabled { cursor: default; color: var(--muted); border-color: var(--line); }
+.tl-unread { position: absolute; bottom: 10px; left: 50%; transform: translateX(-50%); box-shadow: 0 2px 8px rgba(0,0,0,.15); }

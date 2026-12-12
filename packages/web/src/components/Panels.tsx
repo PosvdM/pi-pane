@@ -7,6 +7,8 @@ import { actionSpec, pluginName, plugins } from "../lib/plugins.ts";
 import { Store, useStore } from "../lib/store.ts";
 import type { PanelContent, PanelSpec, TreeNode } from "../lib/types.ts";
 import { Markdown } from "./Message.tsx";
+import { StepsPanel } from "./StepsPanel.tsx";
+import { panelUrl, TimelinePanel } from "./TimelinePanel.tsx";
 
 /** 适用于节点的 node 面板：没有 appliesTo 时适用于该插件自己的全部节点。 */
 export function panelsFor(node: TreeNode, panels: PanelSpec[]): PanelSpec[] {
@@ -33,8 +35,11 @@ function RowActions({ source, panelId, rowId, nodeId, actions }: { source: strin
   );
 }
 
-export function PanelBody({ panel, content, onOpenNode }: { panel: PanelSpec; content: PanelContent; onOpenNode: (id: string) => void }) {
+export function PanelBody({ panel, nodeId, content, onOpenNode }: { panel: PanelSpec; nodeId?: string; content: PanelContent; onOpenNode: (id: string) => void }) {
   switch (content.type) {
+    case "steps": return <StepsPanel content={content} onOpenNode={onOpenNode} />;
+    // 按面板和节点挂载：已加载的更早条目只属于这个面板和节点。
+    case "timeline": return <TimelinePanel key={panelKey(panel.source, panel.id) + "\u0000" + (nodeId ?? "")} panel={panel} nodeId={nodeId} latest={content} />;
     case "markdown": return <Markdown text={content.markdown} />;
     case "keyValue": return (
       <table class="kv panel-kv"><tbody>{content.rows.map((row, i) => <tr key={i}><th>{row.key}</th><td>{row.value}</td></tr>)}</tbody></table>
@@ -67,6 +72,7 @@ export function PanelBody({ panel, content, onOpenNode }: { panel: PanelSpec; co
  * 拉取并显示一个面板；面板修订号变化且影响本节点（或全部）、插件目录里的 PanelSpec.revision 变化，
  * 或连接重建（panelGeneration）时重新拉取。
  * 内容记下它属于哪个面板和节点：切换面板后、新内容到达前不显示旧面板的行，行动作也就不会带着新面板的 id 提交旧行。
+ * 重新拉取失败时保留已显示的内容（timeline 已加载的更早条目不丢），在上方提示错误。
  */
 export function PanelView({ panel, nodeId, onOpenNode }: { panel: PanelSpec; nodeId?: string; onOpenNode: (id: string) => void }) {
   const key = panelKey(panel.source, panel.id);
@@ -79,15 +85,14 @@ export function PanelView({ panel, nodeId, onOpenNode }: { panel: PanelSpec; nod
   const generation = useStore(panelGeneration);
   useEffect(() => {
     let live = true;
-    const query = nodeId ? `?nodeId=${encodeURIComponent(nodeId)}` : "";
-    api<PanelContent>(`/api/plugins/${encodeURIComponent(panel.source)}/panels/${encodeURIComponent(panel.id)}${query}`)
+    api<PanelContent>(panelUrl(panel, nodeId))
       .then((value) => { if (live) { setContent({ target, value }); setError(null); } })
       .catch((e) => { if (live) setError({ target, message: (e as Error).message }); });
     return () => { live = false; };
   }, [target, revision, panel.revision, generation]);
-  if (error?.target === target) return <div class="error-text" data-testid="panel-error">{error.message}</div>;
-  if (content?.target !== target) return <div class="muted" data-testid="panel-loading">加载中…</div>;
-  return <PanelBody panel={panel} content={content.value} onOpenNode={onOpenNode} />;
+  const failed = error?.target === target ? <div class="error-text" data-testid="panel-error">{error.message}</div> : null;
+  if (content?.target !== target) return failed ?? <div class="muted" data-testid="panel-loading">加载中…</div>;
+  return <>{failed}<PanelBody panel={panel} nodeId={nodeId} content={content.value} onOpenNode={onOpenNode} /></>;
 }
 
 /** 面板角标：panelChanged 带来的值优先，否则用 PanelSpec 的初始值。 */
