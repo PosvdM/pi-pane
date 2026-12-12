@@ -15,16 +15,17 @@ test("共享标题格式器允许主树使用id回退，也允许Web预览保留
   assert.equal(normalizeSessionName("  名称  "), "名称");
   assert.equal(sessionTitle(" 名称 ", "预览", "id"), "名称");
   assert.equal(fallbackSessionTitle("", "id"), "id"); assert.equal(fallbackSessionTitle("", ""), "");
-  assert.equal(fallbackSessionTitle("😀".repeat(201), ""), "😀".repeat(200));
+  assert.equal(fallbackSessionTitle("😀".repeat(201), ""), "😀".repeat(40) + "…");
+  assert.equal(fallbackSessionTitle("😀".repeat(40), ""), "😀".repeat(40), "恰好 40 个字符不截断");
 });
 
 test("清空名称后的回退标题按完整字符截取，不拆开 Unicode 代理对，插件与前端列表一致", () => {
   const live = { file: "fallback.jsonl", cwd: "目录", name: { value: undefined }, entries: [{ type: "message", message: { role: "user", content: "😀".repeat(201) } }], lastActive: 0, hosted: true, status: "idle", holds: [] };
   const stored = { id: "fallback", file: "fallback.jsonl", cwd: "目录", name: "旧名称", firstText: "旧文本", created: new Date(0), modified: new Date(0), messageCount: 0 };
   const entry = catalogEntry("fallback", stored, live);
-  assert.equal(toMainSessionInfo(entry).title, "😀".repeat(200));
+  assert.equal(toMainSessionInfo(entry).title, "😀".repeat(40) + "…");
   const item = toPaneSessionListItem({ ...entry, stored });
-  assert.equal(item.name, undefined); assert.equal(item.title, "😀".repeat(200)); assert.equal(item.messageCount, 1);
+  assert.equal(item.name, undefined); assert.equal(item.title, "😀".repeat(40) + "…"); assert.equal(item.messageCount, 1);
 });
 
 test("名称刷新不替换普通 RPC 状态对象", () => {
@@ -53,7 +54,10 @@ test("目录、只读记录与树共用标题规则，保留真实占位字面�
       { id: "text-blocks", messages: [{ role: "user", content: [{ type: "text", text: "一" }, { type: "text", text: "二" }] }], expected: "一 二", list: { title: "一 二" } },
       { id: "empty-then-text", messages: [{ role: "user", content: [] }, { role: "user", content: "后续文本" }], expected: "后续文本", list: { title: "后续文本" } },
       { id: "blank-then-text", messages: [{ role: "user", content: " \n " }, { role: "user", content: "后续文本" }], expected: "blank-then-text", list: { title: "" } },
-      { id: "long-unicode", messages: [{ role: "user", content: "😀".repeat(201) }], expected: "😀".repeat(200), list: { title: "😀".repeat(200) } },
+      { id: "long-unicode", messages: [{ role: "user", content: "😀".repeat(201) }], expected: "😀".repeat(40) + "…", list: { title: "😀".repeat(40) + "…" } },
+      { id: "first-line", messages: [{ role: "user", content: "\n  第一行   有\t空白  \n第二行" }], expected: "第一行 有 空白", list: { title: "第一行 有 空白" } },
+      { id: "image-only", messages: [{ role: "user", content: [{ type: "text", text: "[Image #1]" }, { type: "image", data: "AAAA", mimeType: "image/png" }] }], expected: "image-only", list: { title: "" } },
+      { id: "image-label", messages: [{ role: "user", content: [{ type: "text", text: "[Image #1]\n看看这张图[Image #2]" }] }], expected: "看看这张图", list: { title: "看看这张图" } },
       { id: "explicit", name: "  目录名称  ", messages: [{ role: "user", content: "预览文本" }], expected: "目录名称", list: { name: "目录名称", title: "预览文本" } },
     ];
     for (const item of cases) {
@@ -85,16 +89,44 @@ test("目录、只读记录与树共用标题规则，保留真实占位字面�
     await compare("未打开", false);
     assert.equal(server.sessions.records.size, 0);
     for (const item of cases) {
-      assert.equal((await open(server, f, { sessionFile: f.sessionPath(item.id) })).readonly, true);
+      const opened = await open(server, f, { sessionFile: f.sessionPath(item.id) });
+      assert.equal(opened.readonly, true);
       assert.equal(api.get(item.id).title, item.expected, item.id + "：只读打开后");
+      // 会话视图的标题栏与侧栏同一来源：有名称时是名称（只读打开、没有运行态 state 时也是），否则是首条文本标题，都没有时为空字符串。
+      assert.equal(opened.title, item.list.name ?? item.list.title, item.id + "：打开结果的标题");
+      assert.equal((await snapshot(server, item.id)).title, item.list.name ?? item.list.title, item.id + "：快照的标题");
     }
     await compare("只读打开后", true);
   } finally { await server.close(); await f.cleanup(); }
 });
 
+test("长会话的快照只带最后一页，标题仍取真正的首条用户消息，与侧栏一致；读取更早的历史不影响标题", { timeout: 60000 }, async () => {
+  const f = await piFixture(); const server = await startServer(f);
+  try {
+    const timestamp = new Date().toISOString();
+    const entries = [{ type: "session", version: 3, id: "long", cwd: f.cwd, timestamp }];
+    let parentId = null;
+    for (let i = 0; i < 80; i++) {
+      const id = "long-" + i;
+      entries.push({ type: "message", id, parentId, timestamp, message: { role: i % 2 ? "assistant" : "user", content: i ? `第 ${i} 条` : "真正的第一条\n第二行", timestamp: Date.now() } });
+      parentId = id;
+    }
+    await writeFile(f.sessionPath("long"), entries.map(entry => JSON.stringify(entry)).join("\n") + "\n");
+    const opened = await open(server, f, { sessionFile: f.sessionPath("long") });
+    assert.ok(opened.historyBefore, "快照只带最后一页");
+    assert.ok(!opened.entries.some(entry => entry.id === "long-0"), "首条用户消息不在快照的条目中");
+    assert.equal(opened.title, "真正的第一条");
+    const node = (await server.mainTree.snapshot({ openNodeIds: ["pane:session:long"], recentSince: new Date(0).toISOString() })).nodes.find(n => n.id === "pane:session:long");
+    assert.equal(node.title, opened.title, "与主会话树（侧栏）的标题相同");
+    const older = await request(server, `/api/sessions/long/history?before=${encodeURIComponent(opened.historyBefore)}&limit=50`);
+    assert.equal(older.code, 200);
+    assert.equal((await snapshot(server, "long")).title, "真正的第一条");
+  } finally { await server.close(); await f.cleanup(); }
+});
+
 test("真实主会话改名、清空及重启只读打开同步更新插件上下文和树", { timeout: 60000 }, async () => {
   const f = await piFixture(script); const extension = path.join(f.root, "clear-name.mjs");
-  const message = "😀".repeat(201); const expectedTitle = "😀".repeat(200);
+  const message = "😀".repeat(201); const expectedTitle = "😀".repeat(40) + "…";
   await writeFile(extension, "export default function(pi){pi.registerCommand('pane-test-clear-name',{description:'清空测试名称',handler:async()=>{pi.setSessionName('')}})}");
   let server = await startServer(f, { extraExtensions: [providerPath, extension] }); let off;
   try {
