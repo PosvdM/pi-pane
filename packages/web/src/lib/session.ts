@@ -38,6 +38,11 @@ let followUntil = 0;
 /** 跟随窗口所属的导航代次；离开该导航后窗口失效。 */
 let followNav = -1;
 const FOLLOW_WINDOW_MS = 15000;
+/**
+ * 最近一次自动跟随：从导航代次 from 跟随替换事件打开 id，打开后的代次为 to。用户手动导航（open、openFile、detach）时清掉。
+ * 冷启动发送的结果据此判断本页从发送到现在只经过这一次跟随（architecture.md“提交即清空”）。
+ */
+let followed: { from: number; to: number; id: string } | null = null;
 /** 控制请求遇到网络错误时，用同一 requestId 重试的最长时间。 */
 const NETWORK_RETRY_MS = 120000;
 
@@ -74,7 +79,12 @@ function onEvent(id: string, record: Parameters<typeof apply>[1]): void {
   if (result !== "applied") return;
   const event = record.event as any;
   if (event.type === "pane_session_replaced") {
-    if (Date.now() < followUntil && followNav === nav) { followUntil = 0; void open(event.newRef.id); return; }
+    if (Date.now() < followUntil && followNav === nav) {
+      followUntil = 0; const from = nav;
+      void open(event.newRef.id);
+      followed = { from, to: nav, id: event.newRef.id };
+      return;
+    }
   }
   // 写者退出后不能再查询运行态；先重取快照，避免托管标志更新前发送统计或状态查询。
   if (event.type === "pane_status" && event.readonly === true && state.model.view.hosted) {
@@ -137,7 +147,7 @@ export function reload(): Promise<void> {
 
 /** 打开已登记的会话（按会话 id）。 */
 export async function open(id: string): Promise<void> {
-  const mine = ++nav;
+  const mine = ++nav; followed = null;
   closePluginView();
   current.set({ id, model: null, loading: true });
   try {
@@ -160,7 +170,7 @@ export async function open(id: string): Promise<void> {
 
 /** 主界面卸载或打开插件节点时：导航代次加一，取消订阅并清空当前会话，在途的打开、重取和控制结果不再改动视图。 */
 export function detach(): void {
-  nav++;
+  nav++; followed = null;
   cancelReloadRetry(); reloadRetry = null;
   unsubscribe?.(); unsubscribe = null;
   current.set(null);
@@ -168,7 +178,7 @@ export function detach(): void {
 
 /** 从会话列表打开，或在项目目录下新建（sessionFile 省略）。 */
 export async function openFile(cwd: string, sessionFile?: string, fork = false): Promise<void> {
-  const mine = ++nav;
+  const mine = ++nav; followed = null;
   closePluginView();
   current.set({ id: "", model: null, loading: true });
   try {
@@ -235,6 +245,11 @@ async function refreshState(): Promise<void> {
 /** 当前导航代次；异步操作用它判断结果是否仍属于用户正在看的会话。 */
 export function navigation(): number { return nav; }
 
+/** 从导航代次 owner 到现在只经过一次自动跟随时，返回跟随到的会话 id；否则为 null。 */
+export function followedFrom(owner: number): string | null {
+  return followed && followed.from === owner && followed.to === nav ? followed.id : null;
+}
+
 export type ControlOutcome = { ok: true; result: PaneControlResult } | { ok: false; error: ApiError };
 
 /** 失败的控制操作是否可能已经在服务端执行：网络中断、响应无效、结果未知或服务端内部错误。 */
@@ -253,7 +268,8 @@ export async function control(command: PaneControlCommand, draft?: DraftNode[], 
   const id = state.id; const mine = nav;
   const body = { requestId: newId(), expectedEpoch: model.view.cursor.epoch, expectedRevision: model.view.controlRevision ?? 0, command, ...(draft ? { draft } : {}) };
   onBody?.(body);
-  const switching = ["new_session", "fork", "clone"].includes(command.type) || (!model.view.hosted && ["prompt", "steer", "follow_up"].includes(command.type));
+  const coldSend = !model.view.hosted && ["prompt", "steer", "follow_up"].includes(command.type);
+  const switching = ["new_session", "fork", "clone"].includes(command.type) || coldSend;
   if (switching) { followUntil = Number.MAX_SAFE_INTEGER; followNav = mine; }
   const giveUp = Date.now() + NETWORK_RETRY_MS; let warned = false; let delay = 500;
   try {
@@ -290,6 +306,8 @@ export async function control(command: PaneControlCommand, draft?: DraftNode[], 
   } catch (error) {
     let failure = error instanceof ApiError ? error : new ApiError(0, "unknown", String(error));
     if (failure.code === "network" || failure.code === "invalidResponse") failure = new ApiError(0, "network", "网络中断，这次操作可能已经执行。请在连接恢复后查看会话，再决定是否重发");
+    // 冷启动换了会话 id、本页只因这次发送跟随到新会话时，错误仍属于用户正在看的会话，原样返回，由输入框提示并放回新会话。
+    if (nav !== mine && coldSend && followedFrom(mine)) return { ok: false, error: failure };
     // 已导航时保留原错误，供调用方判断这次操作是否可能已经执行。
     if (nav !== mine) return { ok: false, error: Object.assign(new ApiError(0, "navigated", "已切换到其他会话，原操作未完成，请回到原会话查看"), { cause: failure }) };
     if (failure.code === "epochChanged") { await reload(); }

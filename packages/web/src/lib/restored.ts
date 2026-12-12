@@ -275,9 +275,10 @@ export function beginSubmit(storage: Storage, sessionId: string, nodes: DraftNod
 /**
  * 结束在途提交。sent：已送达，丢弃记录；failed：确定没有执行，原样放回该会话；
  * unknown：结果无法确认，放回并标记归属不明。放回不覆盖输入框中的现有内容，之后才删除记录。
+ * target：放回到的会话，默认为提交时的会话；冷启动换了会话 id、本页已跟随到新会话时为新会话。
  */
-export function finishSubmit(storage: Storage, flight: Flight, end: "sent" | "failed" | "unknown"): void {
-  if (end !== "sent") deliverRestored(storage, flight.sessionId, [{ nodes: flight.nodes, uncertain: end === "unknown" }], end === "unknown" ? "结果无法确认的消息已放回输入框" : null);
+export function finishSubmit(storage: Storage, flight: Flight, end: "sent" | "failed" | "unknown", target = flight.sessionId): void {
+  if (end !== "sent") deliverRestored(storage, target, [{ nodes: flight.nodes, uncertain: end === "unknown" }], end === "unknown" ? "结果无法确认的消息已放回输入框" : null);
   persist(storage, flight.sessionId, flight.key, null);
   live.get(flight.key)?.();
   live.delete(flight.key);
