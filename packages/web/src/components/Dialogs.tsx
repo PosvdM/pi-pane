@@ -1,5 +1,5 @@
 // 弹窗：pi 扩展 UI 对话框、项目信任询问、应用内确认、提示消息。
-import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { api, ApiError, newId } from "../lib/api.ts";
 import { current } from "../lib/session.ts";
 import { useStore } from "../lib/store.ts";
@@ -182,26 +182,4 @@ export function Toasts() {
       {list.map((t) => <ToastItem key={t.id} item={t} />)}
     </div>
   );
-}
-
-/** 最近一次写入 --head-bottom 的标题栏；卸载时只由它清除，避免新标题栏挂载后被旧标题栏的清理覆盖。 */
-let anchorOwner: Element | null = null;
-/**
- * 会话视图的标题栏（主会话和插件会话共用）。标题栏底边的位置写入 --head-bottom，右上角的提示列从标题栏下方开始，
- * 不遮住标题栏右侧的按钮。标题栏自身或所在视图改变尺寸（窗口缩放、横幅增减）以及主区域增减子元素（如断线提示）时重新计算。
- */
-export function ChatHead({ children }: { children: any }) {
-  const ref = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    const el = ref.current; if (!el) return;
-    const root = document.documentElement.style;
-    const place = () => { anchorOwner = el; root.setProperty("--head-bottom", `${Math.round(el.getBoundingClientRect().bottom)}px`); };
-    const resized = new ResizeObserver(place);
-    resized.observe(el); if (el.parentElement) resized.observe(el.parentElement); resized.observe(document.body);
-    const main = el.closest(".main"); const added = new MutationObserver(place);
-    if (main) added.observe(main, { childList: true });
-    place();
-    return () => { resized.disconnect(); added.disconnect(); if (anchorOwner === el) { anchorOwner = null; root.removeProperty("--head-bottom"); } };
-  }, []);
-  return <div class="chat-head" ref={ref}>{children}</div>;
 }

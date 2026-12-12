@@ -45,8 +45,8 @@ a { color: var(--accent); }
 .field { display: flex; flex-direction: column; gap: 4px; }
 
 /* 启动页：标签页标识确定之前显示 */
-.boot-page { height: 100%; display: flex; align-items: center; justify-content: center; }
-.boot-card { width: 380px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 24px; display: flex; flex-direction: column; gap: 12px; }
+.boot-page { height: 100%; display: flex; flex-direction: column; }
+.boot-card { margin: auto; width: 380px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 24px; display: flex; flex-direction: column; gap: 12px; }
 
 /* 布局 */
 .shell { display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
@@ -191,9 +191,17 @@ a { color: var(--accent); }
 .kv th { text-align: left; color: var(--muted); font-weight: normal; padding: 3px 12px 3px 0; white-space: nowrap; vertical-align: top; }
 .kv td { overflow-wrap: anywhere; }
 .select { user-select: all; word-break: break-all; }
-/* 提示列从横幅和会话视图标题栏的下方开始（--head-bottom 见 Dialogs.tsx 的 ChatHead），不遮住标题栏右侧的按钮。 */
-.toast-column { position: fixed; top: max(calc(var(--banners-h, 0px) + 12px), calc(var(--head-bottom, 0px) + 8px)); right: 12px; display: flex; flex-direction: column; gap: 8px; z-index: 40; max-width: 380px; pointer-events: none; }
-.toasts { display: flex; flex-direction: column; gap: 8px; pointer-events: auto; }
+/* 弹层内读取失败（Overlays.tsx 的 LoadError）：错误文字和“重试”一直显示，直到重试成功或关闭弹层。 */
+.load-error { display: flex; align-items: center; gap: 8px; margin: 8px 0; padding: 6px 10px; border-radius: 6px; background: var(--err-soft); font-size: 13px; }
+.load-error .error-text { flex: 1; }
+/*
+ * 提示列（app.tsx 的 ToastColumn）在文档流中占位，放在工作区顶部、会话视图之前，各条靠右：出现时把会话视图往下推，
+ * 不盖住任何控件。左侧留出“☰”按钮（.sidebar-toggle）的宽度；提示很多时列内滚动，会话视图至少留下一半高度。
+ */
+.toast-column { flex: none; display: flex; flex-direction: column; align-items: flex-end; padding: 0 12px 0 44px; max-height: 50%; overflow-y: auto; }
+.toast-column:has(.toast) { padding-top: 8px; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+.toasts { display: flex; flex-direction: column; gap: 8px; width: min(380px, 100%); }
+.toasts:not(:empty) + .toasts { margin-top: 8px; }
 .toast { display: flex; gap: 8px; align-items: flex-start; background: var(--panel); border: 1px solid var(--line); border-left: 4px solid var(--accent); border-radius: 6px; padding: 8px 10px; box-shadow: 0 4px 14px rgba(0,0,0,.12); font-size: 13px; }
 .toast.warning { border-left-color: var(--warn); }
 .toast.error { border-left-color: var(--danger); }

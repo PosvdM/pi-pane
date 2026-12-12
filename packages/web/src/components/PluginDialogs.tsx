@@ -1,5 +1,5 @@
 // 插件交给浏览器的弹窗与提示：表单、横幅、通知、结果未知的动作（plugin-api.md“表单”“横幅”“通知”“动作”）。
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useState } from "preact/hooks";
 import { openFromResult, openNodeById } from "../lib/navigate.ts";
 import { sortBanners, visibleBanners } from "../lib/plugin-state.ts";
 import {
@@ -236,22 +236,11 @@ function Banner({ banner }: { banner: BannerState }) {
 export function BannerStack() {
   const list = useStore(banners);
   const [showAll, setShowAll] = useState(false);
-  const ref = useRef<HTMLDivElement>(null);
-  const shown = list.length > 0;
-  // 横幅区的高度写入 --banners-h，右上角的提示从横幅下方开始，不遮住横幅的来源标记和动作。
-  useEffect(() => {
-    const root = document.documentElement.style;
-    const el = ref.current;
-    if (!el) { root.setProperty("--banners-h", "0px"); return; }
-    const observer = new ResizeObserver(() => root.setProperty("--banners-h", `${el.offsetHeight}px`));
-    observer.observe(el);
-    return () => { observer.disconnect(); root.setProperty("--banners-h", "0px"); };
-  }, [shown]);
-  if (!shown) return null;
+  if (!list.length) return null;
   const sorted = sortBanners(list);
   const { shown: visible, folded } = visibleBanners(sorted, showAll);
   return (
-    <div class="g-banners" data-testid="banners" ref={ref}>
+    <div class="g-banners" data-testid="banners">
       {visible.map((b) => <Banner key={b.source + "\u0000" + b.id} banner={b} />)}
       {folded > 0 && <button class="g-banner g-more" data-testid="banners-more" onClick={() => setShowAll(true)}>另有 {folded} 条横幅</button>}
       {showAll && sorted.length > 3 && <button class="g-banner g-more" data-testid="banners-less" onClick={() => setShowAll(false)}>收起横幅</button>}
@@ -259,7 +248,7 @@ export function BannerStack() {
   );
 }
 
-/** 通知与结果未知的动作，与普通提示同在页面右上角的提示列中。 */
+/** 通知与结果未知的动作，与普通提示同在工作区顶部靠右的提示列中（app.tsx 的 ToastColumn）。 */
 export function PluginToasts() {
   const list = useStore(notifications);
   const actions = useStore(pendingOps);

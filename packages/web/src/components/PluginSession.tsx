@@ -14,7 +14,6 @@ import { findNode, trees } from "../lib/tree.ts";
 import { toast } from "../lib/ui-state.ts";
 import type { ActionSpec, DraftNode, NodeStatus, TreeNode } from "../lib/types.ts";
 import { DraftNotices, useComposerDrafts } from "./ComposerDrafts.tsx";
-import { ChatHead } from "./Dialogs.tsx";
 import { EntryView, MessageView, StreamingBlocks, toolKey, type ToolContext } from "./Message.tsx";
 import { DetailsButton, NodePanels, useDetails, useNodePanels } from "./Panels.tsx";
 import { nodeActions, STATUS_TEXT, StatusIcon } from "./Sidebar.tsx";
@@ -194,7 +193,7 @@ export function PluginSessionView() {
     <div key={f.id} class="banner warn" data-testid="node-pending-banner">待处理：{f.title}<button class="btn small" onClick={() => openForm.set({ key: formKey(f.source, f.id), persistent: true, form: f })}>处理</button></div>
   ));
   const head = (
-    <ChatHead>
+    <div class="chat-head">
       <div class="title-block">
         <Crumbs node={node} />
         <div class="title" data-testid="plugin-title">{node.title}{node.badge && <span class="node-badge head-badge">{node.badge}</span>}<span class="src-tag">{pluginName(node.source)}</span></div>
@@ -205,7 +204,7 @@ export function PluginSessionView() {
         <HeadActions node={node} actions={actions} />
         {node.kind === "session" && panels.length > 0 && <DetailsButton details={details} />}
       </div>
-    </ChatHead>
+    </div>
   );
   if (node.kind !== "session") {
     return <div class="main-split"><div class="chat" data-testid="plugin-node">{head}{pendingBanner}<NodePanels node={node} panels={panels} onOpenNode={openNodeById} /></div></div>;
