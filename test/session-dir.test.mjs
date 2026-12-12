@@ -2,10 +2,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { existsSync, symlinkSync } from "node:fs";
 import { mkdir, readdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
+import { SessionModel } from "../packages/server/dist/model.js";
 import { PiStore, defaultSessionDir, expandPiPath, fileKey, piHomeDir } from "../packages/server/dist/store.js";
 import { isWin, piFixture, providerPath, until } from "./fixtures/helpers.mjs";
 import { startServer, open, control, snapshot, request } from "./fixtures/client.mjs";
@@ -172,6 +175,98 @@ test("扩展在进程内切换到另一项目的会话后，/new 建的会话写
       await listed("重启后");
       await server.close(); server = undefined;
     }
+  } finally { await server?.close(); await fixture.cleanup(); }
+});
+
+/**
+ * 直接调用 rebind()，模拟托管的 pi 在进程内切换后报告新的 cwd。会话文件和标识不变，只看已知项目的登记。
+ * 返回重绑定时发给会话的事件，用来查看登记失败的诊断。
+ */
+function rebindCwd(sessions, cwd) {
+  const id = "rebind-" + randomUUID(); const file = path.join(cwd, id + ".jsonl"); const handle = {};
+  const model = new SessionModel({ source: "pane", id }, sessions.assets); const events = [];
+  const emit = model.emit.bind(model); model.emit = (event) => { events.push(event); return emit(event); };
+  const session = { id, file, cwd: path.dirname(cwd), handle, model, ui: new Map(), drafts: new Map(), holds: new Map(), recentExternal: false };
+  sessions.rebind(session, handle, { sessionId: id, sessionFile: file, cwd }, { entries: [], leafId: null }, "resume");
+  return events;
+}
+const statePath = (fixture) => path.join(fixture.root, "pane", "state.json");
+const knownProjects = async (fixture) => { try { return JSON.parse(await readFile(statePath(fixture), "utf8")).knownProjects ?? []; } catch { return []; } };
+/** 写入服务端启动前的 state.json，模拟以前登记过的已知项目。 */
+async function seedKnownProjects(fixture, projects) {
+  await mkdir(path.dirname(statePath(fixture)), { recursive: true }); await writeFile(statePath(fixture), JSON.stringify({ knownProjects: projects }));
+}
+/** 一个解析时会出错的旧项目目录：Windows 上用没有挂载的盘符，其他平台用自我循环的符号链接下的目录。 */
+function unreachableProject(fixture) {
+  if (isWin) {
+    const letter = [..."ZYXWVUTSRQPONMLKJIHGFED"].find((candidate) => !existsSync(candidate + ":\\"));
+    assert.ok(letter, "没有空闲盘符"); return letter + ":\\old-project";
+  }
+  const loop = path.join(fixture.root, "loop"); symlinkSync(loop, loop); return path.join(loop, "old-project");
+}
+
+test("旧的已知项目所在的盘符已卸载时，进程内切到新项目仍能登记并列出", { timeout: 60000 }, async () => {
+  const fixture = await piFixture(); let server;
+  try {
+    const old = unreachableProject(fixture); const other = path.join(fixture.root, "cwd-b"); await mkdir(other, { recursive: true });
+    await seedKnownProjects(fixture, [old]);
+    server = await startServer(fixture, { env: withoutSessionDir(fixture) });
+    const events = rebindCwd(server.sessions, other);
+    await until(async () => (await knownProjects(fixture)).includes(other), 5000);
+    assert.deepEqual(await knownProjects(fixture), [old, other]);
+    assert.deepEqual(events.filter((event) => event.type === "pane_diagnostic"), []);
+    assert.equal((await request(server, "/api/sessions")).code, 200);
+  } finally { await server?.close(); await fixture.cleanup(); }
+});
+
+// pi 把会话头的 cwd 原样写成进程的工作目录，扫描专用目录时按未解引用的 cwd 筛选；
+// 项目已按真实路径登记时，别名也要单独登记，列表按会话文件去重，同一会话只列一次。
+test("项目已按真实路径登记，进程内切到会话头写着目录别名的会话后，别名也登记，两种会话各列一次", { timeout: 60000 }, async () => {
+  const fixture = await piFixture(); const env = withoutSessionDir(fixture); let server;
+  try {
+    const real = path.join(fixture.root, "cwd-b"); const alias = path.join(fixture.root, "cwd-b-alias"); const sessionDir = path.join(fixture.root, "b-sessions");
+    await mkdir(path.join(real, ".pi"), { recursive: true }); await mkdir(sessionDir, { recursive: true });
+    await writeFile(path.join(real, ".pi", "settings.json"), JSON.stringify({ sessionDir }));
+    symlinkSync(real, alias, "junction");
+    const write = async (id, cwd) => {
+      const file = path.join(sessionDir, `2026-01-01T00-00-00-000Z_${id}.jsonl`);
+      await writeFile(file, JSON.stringify({ type: "session", version: 3, id, cwd, timestamp: new Date().toISOString() }) + "\n"
+        + JSON.stringify({ type: "message", id: "m1", parentId: null, timestamp: new Date().toISOString(), message: { role: "user", content: id, timestamp: Date.now() } }) + "\n");
+    };
+    await write("by-real", real); await write("by-alias", alias);
+    await seedKnownProjects(fixture, [real]);
+    const counts = async () => {
+      const rows = (await request(server, "/api/sessions")).value.sessions;
+      return ["by-real", "by-alias"].map((id) => rows.filter((row) => row.id === id).length);
+    };
+    server = await startServer(fixture, { env });
+    assert.deepEqual(await counts(), [1, 0], "只登记真实路径时，pi 列不出会话头写着别名的会话");
+    rebindCwd(server.sessions, alias);
+    await until(async () => (await knownProjects(fixture)).includes(alias), 5000);
+    assert.deepEqual(await knownProjects(fixture), [real, alias]);
+    assert.deepEqual(await counts(), [1, 1], "切到别名后");
+    await server.close(); server = undefined;
+    server = await startServer(fixture, { env });
+    assert.deepEqual(await counts(), [1, 1], "重启后");
+  } finally { await server?.close(); await fixture.cleanup(); }
+});
+
+test("首次登记写 state.json 失败后，同一项目再次重绑定时重写", { timeout: 60000 }, async () => {
+  const fixture = await piFixture(); let server;
+  try {
+    const other = path.join(fixture.root, "cwd-b"); await mkdir(other, { recursive: true });
+    server = await startServer(fixture, { env: withoutSessionDir(fixture) });
+    // state.json 的位置被一个非空目录占着，改名写入失败。
+    await mkdir(statePath(fixture), { recursive: true }); await writeFile(path.join(statePath(fixture), "occupied"), "");
+    const events = rebindCwd(server.sessions, other);
+    await until(() => events.some((event) => event.type === "pane_diagnostic" && event.message.includes(other)), 5000);
+    await rm(statePath(fixture), { recursive: true });
+    // 存储恢复后，同一项目里的 /new 或再次切到这个项目都会重绑定。
+    rebindCwd(server.sessions, other);
+    await until(async () => (await knownProjects(fixture)).includes(other), 5000);
+    await server.close(); server = undefined;
+    server = await startServer(fixture, { env: withoutSessionDir(fixture) });
+    assert.ok(server.sessions.projects.has(other), "重启后仍是已知项目");
   } finally { await server?.close(); await fixture.cleanup(); }
 });
 
