@@ -4,10 +4,11 @@ import { api, ApiError, newId } from "../lib/api.ts";
 import { current } from "../lib/session.ts";
 import { useStore } from "../lib/store.ts";
 import { trustChanged } from "../lib/events.ts";
-import { choice, dismissToast, extensionUi, toast, toasts, trustRequests, type DialogRequest } from "../lib/ui-state.ts";
+import { choice, dismissToast, extensionUi, pausableTimer, modalCount, toast, TOAST_MS, trustRequests, type DialogRequest, type Toast } from "../lib/ui-state.ts";
 import type { PaneUiAnswerResult } from "../lib/types.ts";
 
 export function Modal({ title, children, onClose, testid, wide }: { title: string; children: any; onClose?: () => void; testid?: string; wide?: boolean }) {
+  useModalLayer();
   useEffect(() => {
     if (!onClose) return;
     const key = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
@@ -51,6 +52,8 @@ export function ExtensionDialog() {
   const value = edit && edit.id === request?.id ? edit.value : request?.kind === "editor" ? request.prefill ?? "" : "";
   const setValue = (next: string) => { if (request) setEdit({ id: request.id, value: next }); };
   const [sending, setSending] = useState(false);
+  // 回应未送达时的错误显示在对话框内（提示列在遮罩之下），按对话框 id 归属，再次回应时清除。
+  const [failed, setFailed] = useState<{ id: string; text: string } | null>(null);
   const left = useCountdown(request?.expiresAt);
   const input = useRef<HTMLInputElement & HTMLTextAreaElement>(null);
   useEffect(() => { setTimeout(() => input.current?.focus(), 0); }, [request?.id]);
@@ -59,7 +62,7 @@ export function ExtensionDialog() {
 
   async function answer(body?: { value: string } | { confirmed: boolean }) {
     if (!request || sending) return;
-    setSending(true);
+    setSending(true); setFailed(null);
     // 同一个答案的重试沿用同一 requestId，由服务端去重。
     const key = request.id + JSON.stringify(body ?? null);
     const requestId = attempts.get(key) ?? newId(); attempts.set(key, requestId);
@@ -71,7 +74,9 @@ export function ExtensionDialog() {
     } catch (error) {
       const epoch = error instanceof ApiError && error.code === "epochChanged";
       done = epoch;
-      toast(epoch ? "会话进程已更换，对话框已失效" : `回应未送达：${(error as Error).message}，可以重试`, "warning");
+      const text = epoch ? "会话进程已更换，对话框已失效" : `回应未送达：${(error as Error).message}，可以重试`;
+      toast(text, "warning");
+      if (!epoch) setFailed({ id: request.id, text });
     } finally {
       setSending(false);
       if (done) { attempts.delete(key); removeDialog(id, request.id); }
@@ -81,6 +86,7 @@ export function ExtensionDialog() {
   return (
     <Modal title={request.title || "扩展请求"} onClose={cancel} testid="ui-dialog">
       <div class="muted small">来自 pi 扩展{left !== null ? ` · ${left} 秒后按默认值处理` : ""}</div>
+      {failed?.id === request.id && <div class="dialog-error" data-testid="ui-error" role="alert">{failed.text}</div>}
       {request.kind === "confirm" && (
         <>
           {request.message && <p class="plain-text">{request.message}</p>}
@@ -115,6 +121,8 @@ export function TrustDialog() {
   const requests = useStore(trustRequests);
   const request = requests[0];
   const [remember, setRemember] = useState(false);
+  // 回答未送达时的错误显示在询问框内（提示列在遮罩之下），按询问 id 归属，再次回答时清除。
+  const [failed, setFailed] = useState<{ id: string; text: string } | null>(null);
   const left = useCountdown(request?.expiresAt);
   useEffect(() => { if (request && left === 0) (trustChanged(), trustRequests.set((list) => list.filter((r) => r.id !== request.id))); }, [left]);
   if (!request) return null;
@@ -122,19 +130,24 @@ export function TrustDialog() {
     const body = trusted === undefined ? {} : { decision: { trusted, remember } };
     const key = request.id + JSON.stringify(body);
     const requestId = attempts.get(key) ?? newId(); attempts.set(key, requestId);
+    setFailed(null);
     try {
       await api(`/api/trust/${encodeURIComponent(request.id)}`, { requestId, ...body });
       attempts.delete(key); (trustChanged(), trustRequests.set((list) => list.filter((r) => r.id !== request.id)));
     } catch (error) {
       // 询问已处理或过期时关闭；其他失败保留询问以便重试。
       if (error instanceof ApiError && error.code === "trustExpired") { attempts.delete(key); (trustChanged(), trustRequests.set((list) => list.filter((r) => r.id !== request.id))); }
-      else toast(`回答未送达：${(error as Error).message}，可以重试`, "warning");
+      else {
+        const text = `回答未送达：${(error as Error).message}，可以重试`;
+        toast(text, "warning"); setFailed({ id: request.id, text });
+      }
     }
   }
   return (
     <Modal title="项目信任" onClose={() => void decide()} testid="trust-dialog">
       <p>是否信任项目 <code>{request.cwd}</code>？</p>
       <p class="muted small">信任只决定是否加载项目的设置和资源（扩展、技能、MCP 等）。AGENTS.md 等上下文文件不受信任设置影响，始终加载。{left !== null ? ` ${left} 秒后视为未作答。` : ""}</p>
+      {failed?.id === request.id && <div class="dialog-error" data-testid="trust-error" role="alert">{failed.text}</div>}
       <label class="check"><input type="checkbox" checked={remember} onChange={(e) => setRemember(e.currentTarget.checked)} /> 记住此选择</label>
       <div class="modal-actions">
         <button class="btn" data-testid="trust-no" onClick={() => void decide(false)}>不信任</button>
@@ -157,16 +170,55 @@ export function ChoiceView() {
   );
 }
 
-export function Toasts() {
-  const list = useStore(toasts);
+/**
+ * 提示的自动消失（普通提示和 info、warning 级的插件通知共用）。ms 为 null 时不自动消失。计时只在提示显示出来、鼠标不在提示上时进行：
+ * - 显示出来：提示在视口和提示列的可见范围内露出至少 40px（不足 40px 高的提示整条露出），并且没有被别的元素盖住
+ *   （IntersectionObserver 的 trackVisibility，如弹窗遮罩、输入框的补全列表、窄窗口的侧栏）。提示列太矮、被滚到可见区外或被盖住时暂停，
+ *   提示不会在用户看不到的时候消失；
+ * - 鼠标停在提示上时暂停，移开后按剩余时间继续；提示出现时鼠标已在它的位置上也算停在上面。
+ * 返回值展开到提示的根元素上。
+ */
+export function useAutoDismiss(ms: number | null, done: () => void) {
+  const ref = useRef<HTMLDivElement>(null);
+  const state = useRef({ hovered: false, shown: false, timer: null as ReturnType<typeof pausableTimer> | null });
+  const update = () => {
+    const s = state.current;
+    if (!s.timer) return;
+    if (s.shown && !s.hovered) s.timer.resume(); else s.timer.pause();
+  };
+  useEffect(() => {
+    const el = ref.current;
+    if (ms === null || !el) return;
+    const s = state.current;
+    s.timer = pausableTimer(ms, done);
+    s.hovered = s.hovered || el.matches(":hover");
+    const observer = new IntersectionObserver(([entry]) => {
+      const visible = (entry as IntersectionObserverEntry & { isVisible?: boolean }).isVisible ?? true;
+      s.shown = entry.isIntersecting && visible && entry.intersectionRect.height >= Math.min(entry.boundingClientRect.height, 40) - 1;
+      update();
+    }, { threshold: Array.from({ length: 21 }, (_, i) => i / 20), trackVisibility: true, delay: 100 } as IntersectionObserverInit);
+    observer.observe(el);
+    return () => { observer.disconnect(); s.timer?.cancel(); s.timer = null; };
+  }, []);
+  return {
+    ref,
+    onMouseEnter: () => { state.current.hovered = true; update(); },
+    onMouseLeave: () => { state.current.hovered = false; update(); },
+  };
+}
+
+/** 弹窗挂载期间计入 modalCount（Modal 和 PluginDialogs.tsx 的 Shell 调用），提示列据此设为 inert。 */
+export function useModalLayer() {
+  useEffect(() => { modalCount.set((n) => n + 1); return () => modalCount.set((n) => n - 1); }, []);
+}
+
+/** 一条普通提示：按 TOAST_MS 自动消失（计时规则见 useAutoDismiss）；sticky 的提示只能手动关闭。 */
+export function ToastItem({ item }: { item: Toast }) {
+  const timer = useAutoDismiss(item.sticky ? null : TOAST_MS[item.level], () => dismissToast(item.id));
   return (
-    <div class="toasts" aria-live="polite">
-      {list.map((t) => (
-        <div key={t.id} class={"toast " + t.level} data-testid="toast">
-          <span class="plain-text">{t.text}</span>
-          <button class="icon-btn" aria-label="关闭" onClick={() => dismissToast(t.id)}>✕</button>
-        </div>
-      ))}
+    <div class={"toast " + item.level} data-testid="toast" data-sticky={item.sticky ? "true" : undefined} {...timer}>
+      <span class="plain-text">{item.text}</span>
+      <button class="icon-btn" aria-label="关闭" onClick={() => dismissToast(item.id)}>✕</button>
     </div>
   );
 }

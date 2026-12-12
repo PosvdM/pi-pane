@@ -52,6 +52,8 @@ a { color: var(--accent); }
 .shell { display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
 .layout { display: grid; grid-template-columns: var(--sidebar-w, 280px) 1fr; grid-template-rows: minmax(0, 1fr); flex: 1; min-height: 0; overflow: hidden; }
 .layout.no-sidebar { grid-template-columns: 0 1fr; }
+/* 工作区固定在第二列：窄窗口下侧栏改为固定定位的浮层、退出网格时，工作区仍占满第二列，不落进宽度为 0 的第一列。 */
+.layout > .main { grid-column: 2; }
 .sidebar { position: relative; background: var(--side); border-right: 1px solid var(--line); display: flex; flex-direction: column; min-width: 0; overflow: hidden; }
 .sidebar.closed { visibility: hidden; }
 .sidebar-head { display: flex; align-items: center; padding: 10px 12px; gap: 4px; }
@@ -75,7 +77,7 @@ a { color: var(--accent); }
 @keyframes pulse { from { opacity: 1; } to { opacity: .3; } }
 
 .main { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; height: 100%; }
-.sidebar-toggle { position: absolute; left: 6px; top: 10px; z-index: 2; }
+.sidebar-toggle { position: absolute; left: 6px; top: 10px; z-index: 2; anchor-name: --toast-toggle; }
 .placeholder { flex: 1; display: flex; align-items: center; justify-content: center; color: var(--muted); text-align: center; }
 .net-banner { background: var(--warn-soft); color: var(--warn); text-align: center; padding: 3px; font-size: 12px; }
 
@@ -162,9 +164,9 @@ a { color: var(--accent); }
 .chip::before { content: "[Image #" counter(image) "]"; }
 .chip.expired { background: var(--err-soft); color: var(--danger); text-decoration: line-through; }
 .chip.expired::after { content: " 图片已过期，请重新添加"; text-decoration: none; }
-.chip-preview { position: fixed; transform: translateY(-100%); max-width: 256px; max-height: 256px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); z-index: 20; pointer-events: none; }
+.chip-preview { position: fixed; transform: translateY(-100%); max-width: 256px; max-height: 256px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); z-index: 27; pointer-events: none; }
 .composer-actions { display: flex; align-items: center; gap: 8px; padding: 4px 8px 6px; }
-.completion { position: absolute; bottom: 100%; left: 16px; right: 16px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 20px rgba(0,0,0,.12); max-height: 320px; overflow-y: auto; z-index: 10; }
+.completion { position: absolute; bottom: 100%; left: 16px; right: 16px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 20px rgba(0,0,0,.12); max-height: 320px; overflow-y: auto; z-index: 27; }
 .completion-item { display: flex; gap: 10px; padding: 5px 12px; cursor: pointer; font-size: 13px; }
 .completion-item.active { background: var(--accent-soft); }
 .completion-item .cmd { font-family: var(--mono); }
@@ -191,8 +193,33 @@ a { color: var(--accent); }
 .kv th { text-align: left; color: var(--muted); font-weight: normal; padding: 3px 12px 3px 0; white-space: nowrap; vertical-align: top; }
 .kv td { overflow-wrap: anywhere; }
 .select { user-select: all; word-break: break-all; }
-.toast-column { position: fixed; top: calc(var(--banners-h, 0px) + 12px); right: 12px; display: flex; flex-direction: column; gap: 8px; z-index: 40; max-width: 380px; pointer-events: none; }
-.toasts { display: flex; flex-direction: column; gap: 8px; pointer-events: auto; }
+/* 弹层内读取失败（Overlays.tsx 的 LoadError）：错误文字和“重试”一直显示，直到重试成功或关闭弹层。 */
+.load-error { display: flex; align-items: center; gap: 8px; margin: 8px 0; padding: 6px 10px; border-radius: 6px; background: var(--err-soft); font-size: 13px; }
+.load-error .error-text { flex: 1; }
+/* 弹窗内操作失败（如回应未送达、切换模型失败、查询表单结果失败）：错误文字显示在弹窗内，直到下一次操作或关闭弹窗。 */
+.dialog-error { margin: 8px 0; padding: 6px 10px; border-radius: 6px; background: var(--err-soft); color: var(--danger); font-size: 13px; white-space: pre-wrap; word-break: break-word; }
+/*
+ * 提示列（app.tsx 的 ToastColumn）浮在会话视图的消息区之上（CSS 锚点定位，锚点 --toast-area 是主会话和插件会话的 .messages、
+ * 节点视图的面板正文或占位页），不占布局空间，不改变消息区、横幅和输入框的尺寸。
+ * - 上下各离消息区 8px，不越出消息区，所以不盖住标题栏、会话视图内的横幅和输入框；消息区很矮时提示列随之变矮，提示在列内滚动。
+ * - 右侧离消息区 20px，让出消息区的滚动条；左边至少在“☰”（--toast-toggle）右侧 8px。窄窗口侧栏展开成浮层（--toast-sidebar）时，
+ *   左边从侧栏右侧开始，剩余宽度不足 240px 时盖在侧栏上，至少留 240px。
+ * - 没有锚点时（启动页）四边各离视口 12px。
+ * 提示列本身和提示之间的空白不拦截点击（pointer-events: none），只有提示本身可以点；提示只纵向排列，长单词断行，不横向滚动。
+ * 层级在弹窗遮罩（.modal-back，30）、输入框的补全列表和图片预览（27）之下，在窄窗口的侧栏浮层（25）和节点面板抽屉（20）之上。
+ */
+.toast-column {
+  position: fixed; z-index: 26; position-anchor: --toast-area;
+  top: calc(anchor(top, 4px) + 8px);
+  bottom: calc(anchor(bottom, 4px) + 8px);
+  left: max(calc(anchor(left, 4px) + 8px), calc(anchor(--toast-toggle right, 0px) + 8px), min(calc(anchor(--toast-sidebar right, 0px) + 8px), calc(100vw - 260px)));
+  right: calc(anchor(right, 4px) + 20px);
+  display: flex; flex-direction: column; align-items: flex-end; gap: 8px;
+  overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; pointer-events: none;
+}
+.messages, .placeholder, .node-panel.full > .panel-body { anchor-name: --toast-area; }
+.toast-column > .toast { flex: none; width: min(380px, 100%); min-width: 0; pointer-events: auto; overflow-wrap: anywhere; }
+.toast { flex: none; width: min(380px, 100%); pointer-events: auto; }
 .toast { display: flex; gap: 8px; align-items: flex-start; background: var(--panel); border: 1px solid var(--line); border-left: 4px solid var(--accent); border-radius: 6px; padding: 8px 10px; box-shadow: 0 4px 14px rgba(0,0,0,.12); font-size: 13px; }
 .toast.warning { border-left-color: var(--warn); }
 .toast.error { border-left-color: var(--danger); }
@@ -330,6 +357,6 @@ body.resizing { cursor: col-resize; user-select: none; }
 }
 @media (max-width: 760px) {
   .layout { grid-template-columns: 0 1fr; }
-  .layout:not(.no-sidebar) .sidebar { position: fixed; z-index: 25; width: 280px; height: 100%; visibility: visible; }
+  .layout:not(.no-sidebar) .sidebar { position: fixed; z-index: 25; width: 280px; height: 100%; visibility: visible; anchor-name: --toast-sidebar; }
   .sidebar-resizer { display: none; }
 }

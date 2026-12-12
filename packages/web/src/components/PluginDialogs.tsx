@@ -1,18 +1,20 @@
 // 插件交给浏览器的弹窗与提示：表单、横幅、通知、结果未知的动作（plugin-api.md“表单”“横幅”“通知”“动作”）。
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useRef, useState } from "preact/hooks";
 import { openFromResult, openNodeById } from "../lib/navigate.ts";
-import { sortBanners, visibleBanners } from "../lib/plugin-state.ts";
+import { manualClose, NOTIFY_MS, sortBanners, visibleBanners } from "../lib/plugin-state.ts";
 import {
-  banners, dismissNotification, formBusy, notifications, openForm, pendingOps, queryForm, queryOp, runAction, settleOp, submitForm,
+  banners, dismissNotification, formBusy, openForm, queryForm, queryOp, runAction, settleOp, submitForm, type FormBusy, type PendingOp,
 } from "../lib/plugin-ui.ts";
 import { actionSpec, pluginName, plugins } from "../lib/plugins.ts";
 import { useStore } from "../lib/store.ts";
-import type { BannerState, FieldGroupValue, FieldValue, FormAnswers, FormField, FormQuestion, FormSpec } from "../lib/types.ts";
+import type { BannerState, PaneNotification, FieldGroupValue, FieldValue, FormAnswers, FormField, FormQuestion, FormSpec } from "../lib/types.ts";
+import { useAutoDismiss, useModalLayer } from "./Dialogs.tsx";
 import { Markdown } from "./Message.tsx";
 import { expiresIn, nodeTitle, when } from "./Sidebar.tsx";
 
 /** 与 Modal 相同的结构；标题栏右侧放调用方给的按钮（如“稍后处理”）。 */
 function Shell({ title, aside, children, testid }: { title: any; aside?: any; children: any; testid: string }) {
+  useModalLayer();
   return (
     <div class="modal-back">
       <div class="modal wide" role="dialog" data-testid={testid}>
@@ -163,6 +165,10 @@ function FormBody({ form, onSubmit, onCancel, busy, error, updated, aside }: {
 export function FormDialog() {
   const open = useStore(openForm);
   const busy = useStore(formBusy);
+  // 弹窗每打开一次（从关闭到打开，或换成另一个表单）计一次数，用作查询进度视图的 key：关闭再打开时不带回上一次查询的错误。
+  const opening = useRef({ key: null as string | null, count: 0 });
+  const openKey = open?.key ?? null;
+  if (opening.current.key !== openKey) opening.current = { key: openKey, count: opening.current.count + 1 };
   if (!open) return null;
   const { form } = open;
   if (!open.persistent) {
@@ -175,17 +181,7 @@ export function FormDialog() {
   const later = <button class="btn ghost later" data-testid="form-later" title="关闭弹窗，事项留在待处理区" onClick={() => openForm.set(null)}>稍后处理</button>;
   // 本弹窗发出的提交在途时保留表单内容（失败时可以改了再交）；关闭后重开的弹窗只显示进度，不能用新的幂等键再交一次。
   if (state && !(state.state === "submitting" && open.submitting)) {
-    const query = async () => {
-      const close = await queryForm(form);
-      if (close && openForm.get()?.key === open.key) openForm.set(null);
-    };
-    return (
-      <Shell testid="form-dialog" title={form.title} aside={later}>
-        <p data-testid="form-busy">{state.state === "unknown" ? "提交结果未知：请求超时或连接中断，操作可能仍在进行。"
-          : state.state === "submitting" ? "正在提交，请稍候。" : state.message ?? "已提交，正在处理（可能在等待确认）。"}</p>
-        {state.state !== "submitting" && <div class="modal-actions"><button class="btn" data-testid="form-query" onClick={() => void query()}>查询结果</button></div>}
-      </Shell>
-    );
+    return <FormProgress key={opening.current.count} form={form} formKey={open.key} state={state} later={later} />;
   }
   const send = async (outcome: Parameters<typeof submitForm>[1]) => {
     openForm.set({ ...open, submitting: true, error: undefined });
@@ -201,6 +197,29 @@ export function FormDialog() {
   };
   return <FormBody key={open.key + form.revision} form={form} busy={open.submitting} error={open.error} updated={open.updated} aside={later}
     onSubmit={(values) => void send({ status: "submitted", values })} onCancel={() => void send({ status: "cancelled" })} />;
+}
+
+/**
+ * 已提交的持久表单：显示进度和“查询结果”。查询没有成功时错误显示在弹窗内（提示列在遮罩之下），保留到下一次查询或关闭弹窗；
+ * 每次打开弹窗重新挂载，关闭时仍在进行的查询之后失败也不显示到新打开的弹窗里。
+ */
+function FormProgress({ form, formKey: key, state, later }: { form: FormSpec; formKey: string; state: FormBusy; later: any }) {
+  const [queryFailed, setQueryFailed] = useState<string | null>(null);
+  const query = async () => {
+    setQueryFailed(null);
+    const result = await queryForm(form);
+    if (!result) return;
+    if (result.error) setQueryFailed(result.error);
+    if (result.close && openForm.get()?.key === key) openForm.set(null);
+  };
+  return (
+    <Shell testid="form-dialog" title={form.title} aside={later}>
+      <p data-testid="form-busy">{state.state === "unknown" ? "提交结果未知：请求超时或连接中断，操作可能仍在进行。"
+        : state.state === "submitting" ? "正在提交，请稍候。" : state.message ?? "已提交，正在处理（可能在等待确认）。"}</p>
+      {queryFailed && <div class="dialog-error" data-testid="form-query-error" role="alert">{queryFailed}</div>}
+      {state.state !== "submitting" && <div class="modal-actions"><button class="btn" data-testid="form-query" onClick={() => void query()}>查询结果</button></div>}
+    </Shell>
+  );
 }
 
 function Banner({ banner }: { banner: BannerState }) {
@@ -236,22 +255,11 @@ function Banner({ banner }: { banner: BannerState }) {
 export function BannerStack() {
   const list = useStore(banners);
   const [showAll, setShowAll] = useState(false);
-  const ref = useRef<HTMLDivElement>(null);
-  const shown = list.length > 0;
-  // 横幅区的高度写入 --banners-h，右上角的提示从横幅下方开始，不遮住横幅的来源标记和动作。
-  useEffect(() => {
-    const root = document.documentElement.style;
-    const el = ref.current;
-    if (!el) { root.setProperty("--banners-h", "0px"); return; }
-    const observer = new ResizeObserver(() => root.setProperty("--banners-h", `${el.offsetHeight}px`));
-    observer.observe(el);
-    return () => { observer.disconnect(); root.setProperty("--banners-h", "0px"); };
-  }, [shown]);
-  if (!shown) return null;
+  if (!list.length) return null;
   const sorted = sortBanners(list);
   const { shown: visible, folded } = visibleBanners(sorted, showAll);
   return (
-    <div class="g-banners" data-testid="banners" ref={ref}>
+    <div class="g-banners" data-testid="banners">
       {visible.map((b) => <Banner key={b.source + "\u0000" + b.id} banner={b} />)}
       {folded > 0 && <button class="g-banner g-more" data-testid="banners-more" onClick={() => setShowAll(true)}>另有 {folded} 条横幅</button>}
       {showAll && sorted.length > 3 && <button class="g-banner g-more" data-testid="banners-less" onClick={() => setShowAll(false)}>收起横幅</button>}
@@ -259,42 +267,45 @@ export function BannerStack() {
   );
 }
 
-/** 通知与结果未知的动作，与普通提示同在页面右上角的提示列中。 */
-export function PluginToasts() {
-  const list = useStore(notifications);
-  const actions = useStore(pendingOps);
+/** 结果未知的动作，显示在提示列中（app.tsx 的 ToastColumn），留到查询有结果或用户关闭。 */
+export function ActionToast({ op: a }: { op: PendingOp }) {
   useStore(plugins);
-  if (!list.length && !actions.length) return null;
   return (
-    <div class="toasts plugin-toasts">
-      {actions.map((a) => (
-        <div key={a.key} class={"toast " + (a.state === "unknown" ? "warning" : "info")} data-testid="action-pending">
-          <div class="toast-main">
-            <div class="toast-title">{a.message}</div>
-            <div class="toast-actions">
-              <button class="btn small-btn" data-testid="action-query" onClick={() => void queryOp(a)}>查询结果</button>
-              <span class="muted small">{pluginName(a.source)}</span>
-            </div>
-          </div>
-          <button class="icon-btn" aria-label="关闭" onClick={() => settleOp(a.key)}>✕</button>
+    <div class={"toast " + (a.state === "unknown" ? "warning" : "info")} data-testid="action-pending">
+      <div class="toast-main">
+        <div class="toast-title">{a.message}</div>
+        <div class="toast-actions">
+          <button class="btn small-btn" data-testid="action-query" onClick={() => void queryOp(a)}>查询结果</button>
+          <span class="muted small">{pluginName(a.source)}</span>
         </div>
-      ))}
-      {list.map((n) => (
-        <div key={n.source + n.id} class={"toast " + n.level} data-testid="notification">
-          <div class="toast-main">
-            <div class="toast-title">{n.title}</div>
-            {n.body && <Markdown text={n.body} />}
-            <div class="toast-actions">
-              {n.nodeId && <button class="btn small-btn" onClick={() => { dismissNotification(n.source, n.id); openNodeById(n.nodeId!); }}>打开</button>}
-              {n.actions?.map((id) => actionSpec(n.source, id)).filter(Boolean).map((spec) => (
-                <button key={spec!.id} class={"btn small-btn" + (spec!.danger ? " danger" : "")} onClick={() => void runAction(n.source, spec!.id, n.nodeId ? { type: "node", nodeId: n.nodeId } : { type: "global" }, openFromResult())}>{spec!.title}</button>
-              ))}
-              <span class="muted small">{pluginName(n.source)}</span>
-            </div>
-          </div>
-          <button class="icon-btn" aria-label="关闭" onClick={() => dismissNotification(n.source, n.id)}>✕</button>
+      </div>
+      <button class="icon-btn" aria-label="关闭" onClick={() => settleOp(a.key)}>✕</button>
+    </div>
+  );
+}
+
+/**
+ * 插件通知，显示在提示列中（app.tsx 的 ToastColumn）。info 和 warning 按 NOTIFY_MS 自动消失，计时规则与普通提示相同（useAutoDismiss）；
+ * error 和 sticky 的通知只能手动关闭（plugin-api.md“通知”）。
+ */
+export function NotificationToast({ notification: n }: { notification: PaneNotification }) {
+  useStore(plugins);
+  const dismiss = () => dismissNotification(n.source, n.id);
+  const timer = useAutoDismiss(manualClose(n) ? null : NOTIFY_MS[n.level as "info" | "warning"], dismiss);
+  return (
+    <div class={"toast " + n.level} data-testid="notification" {...timer}>
+      <div class="toast-main">
+        <div class="toast-title">{n.title}</div>
+        {n.body && <Markdown text={n.body} />}
+        <div class="toast-actions">
+          {n.nodeId && <button class="btn small-btn" onClick={() => { dismiss(); openNodeById(n.nodeId!); }}>打开</button>}
+          {n.actions?.map((id) => actionSpec(n.source, id)).filter(Boolean).map((spec) => (
+            <button key={spec!.id} class={"btn small-btn" + (spec!.danger ? " danger" : "")} onClick={() => void runAction(n.source, spec!.id, n.nodeId ? { type: "node", nodeId: n.nodeId } : { type: "global" }, openFromResult())}>{spec!.title}</button>
+          ))}
+          <span class="muted small">{pluginName(n.source)}</span>
         </div>
-      ))}
+      </div>
+      <button class="icon-btn" aria-label="关闭" onClick={dismiss}>✕</button>
     </div>
   );
 }
