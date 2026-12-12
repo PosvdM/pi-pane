@@ -1,12 +1,13 @@
 import type {
   ActionSpec, CustomMessageRenderer, HistoryPage, MainSessionsApi, PaneHostContext, PanePlugin,
-  PanelSpec, RequestOrigin, SessionRef, SessionSnapshot, SessionStreamEvent, StreamCursor, TreeChange,
+  PanelContent, PanelPage, PanelSpec, RequestOrigin, SessionRef, SessionSnapshot, SessionStreamEvent, StreamCursor, TreeChange,
   TreeChildrenPage, TreeCursor, TreeNode, TreeSnapshot, TreeSnapshotRequest,
 } from "@pi-pane/plugin-api";
 import { AssetStore } from "../assets.js";
 import { assert, PaneError } from "../errors.js";
 import { BannerStore } from "./banners.js";
 import { PluginOperations } from "./operations.js";
+import { checkPanelContent } from "./panels.js";
 import { PluginRuntime } from "./runtime.js";
 
 export interface PluginHostOptions {
@@ -154,10 +155,14 @@ export class PluginHost {
       return structuredClone({ actions, panels, renderers });
     });
   }
-  async panel(source: string, panelId: string, nodeId?: string) {
+  /** 面板内容；page 只用于 timeline 加载更多，不带 page 时不向插件传第三个参数。返回前按 plugin-api.md“面板”校验。 */
+  async panel(source: string, panelId: string, nodeId?: string, page?: PanelPage): Promise<PanelContent> {
     const { panels } = await this.catalog(source);
     assert(panels.some((panel) => panel.id === panelId), "panelMissing", "面板不存在", 404);
-    return this.runtime.call(source, "panels.content", (plugin) => plugin.panels!.content(panelId, nodeId));
+    return this.runtime.call(source, "panels.content", async (plugin) => {
+      const value = page ? await plugin.panels!.content(panelId, nodeId, { ...page }) : await plugin.panels!.content(panelId, nodeId);
+      return structuredClone(checkPanelContent(value, page));
+    });
   }
   private nodes(source: string, nodes: TreeNode[], plugin: PanePlugin): TreeNode[] {
     assert(Array.isArray(nodes), "invalidPluginResult", "插件树节点无效", 502);
