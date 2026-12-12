@@ -1,5 +1,6 @@
 import { comparisonKey, realPathOrPending } from "pi-hostkit/paths";
 import { restoreImages } from "./images.js";
+import { useSessionDir } from "./session-dir.js";
 
 const key = Symbol.for("pi-pane.bridge");
 interface Connection { token: string; url: string; sequence: number; decisions: Record<string, { trusted: boolean; remember: boolean }> }
@@ -27,7 +28,7 @@ export default async function bridge(pi: ExtensionApi): Promise<void> {
   const conn = connection; const instance = ++conn.sequence;
   const call = (type: string, data: object = {}, timeoutMs = 10000) => post(conn.url + "/bridge/event", { ...data, type, instance }, conn.token, timeoutMs);
   const authenticated = call("instance").then(() => true, () => false);
-  let start: Promise<unknown> | undefined; const unsubscribe: (() => void)[] = [];
+  let start: Promise<any> | undefined; const unsubscribe: (() => void)[] = [];
   pi.on("project_trust", async (event) => {
     const cwd = pathKey(event.cwd); let choice = conn.decisions[cwd];
     if (!choice) {
@@ -61,7 +62,10 @@ export default async function bridge(pi: ExtensionApi): Promise<void> {
       }));
       start = authenticated.then((ok) => { if (!ok) throw new Error("pane-bridge 实例认证失败"); return call("bridgeReady", { reason: event.reason, sessionFile: ctx.sessionManager.getSessionFile(), sessionId: ctx.sessionManager.getSessionId(), cwd: ctx.cwd, trusted: ctx.isProjectTrusted() }); });
     }
-    await start;
+    // 就绪回应带有 pane 按当前 cwd 算出的会话目录，处理器结束前改写，见 useSessionDir。
+    // pi 1.5.x 会对同一会话触发两次 session_start，重复覆盖是幂等的。
+    const reply = await start;
+    useSessionDir(ctx.sessionManager, reply?.sessionDir);
   });
   pi.on("message_end", (event, ctx) => {
     const result = restoreImages(event.message);

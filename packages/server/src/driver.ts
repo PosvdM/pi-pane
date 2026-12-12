@@ -19,6 +19,11 @@ export interface DriverOptions {
   env?: Record<string, string>; extraExtensions?: string[]; containment?: Containment;
   readyTimeoutMs?: number; rpcTimeoutMs?: number; stopOptions?: StopOptions; snapshotIntervalMs?: number;
   onTrust?: (cwd: string) => Promise<TrustChoice | undefined>;
+  /**
+   * 按 cwd 返回新建会话用的目录（PiStore.sessionDir）。每次 bridgeReady 时按当前会话的 cwd 计算并随回应交给 pane-bridge，
+   * 由它改写 pi 会话管理器的新建目录；未提供时不改写，沿用 pi 自己的取值。
+   */
+  sessionDirFor?: (cwd: string) => Promise<string>;
 }
 export interface DriverCallbacks {
   onHandle?(handle: DriverHandle): void;
@@ -219,6 +224,15 @@ class RpcHandle implements DriverHandle {
       case "bridgeReady": {
         assert(typeof event.sessionFile === "string" && typeof event.sessionId === "string", "invalidReady", "pane-bridge 缺少会话身份");
         const generation = this.generation;
+        // pi 进程内切换会话后，/new、fork、clone 的目录各版本不同：1.5–1.7 用目标文件所在的目录，
+        // 1.8 起沿用拉起时传给源会话的 --session-dir。这里按当前 cwd 算出与拉起时同一规则的目录，由 pane-bridge 在
+        // session_start 里改写后才结束处理器，切换后的第一个命令已使用新目录。
+        let sessionDir: string | undefined;
+        if (this.options.sessionDirFor && typeof event.cwd === "string" && path.isAbsolute(event.cwd)) {
+          try { sessionDir = await this.options.sessionDirFor(event.cwd); }
+          catch (error) { this.fail("无法确定会话目录", error); throw error; }
+          assert(!this.stopping, "bridgeStopping", "会话正在停止", 409);
+        }
         // session_start 处理器等待此 HTTP 回应；RPC 在回应之后才会处理初始化命令。
         // 调度时即登记；关闭不能越过尚未进入 setImmediate 的初始化。
         const scheduled = new Promise<void>(resolve => setImmediate(resolve));
@@ -244,7 +258,7 @@ class RpcHandle implements DriverHandle {
             if (this.stopping || generation !== this.generation) return;
             this.enabled = true; this.started = true; clearTimeout(this.timer); this.resolveReady();
           })).catch((error) => this.fail("pane-bridge 重绑定失败", error));
-        return { accepted: true };
+        return sessionDir ? { accepted: true, sessionDir } : { accepted: true };
       }
       default: throw new PaneError("unknownBridgeEvent", "不支持此 pane-bridge 请求");
     }

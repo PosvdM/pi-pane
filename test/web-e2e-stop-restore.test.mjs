@@ -20,8 +20,13 @@ const latch = () => {
 const hash = bytes => createHash("sha256").update(bytes).digest("hex");
 const hasUser = (view, text) => view.entries.some(entry => entry.message?.role === "user" && entry.message.content.some(block => block.text === text));
 const text = value => [{ type: "text", text: value }];
-/** 输入扩展把原图片草稿改写成“扩展固定正文”并追加“扩展辅助消息”，停止时原草稿归属不明。 */
-const CLEARED = ["扩展辅助消息", "扩展固定正文", "确定的排队消息"];
+/**
+ * 输入扩展把原图片草稿改写成“扩展固定正文”并追加“扩展辅助消息”，停止时原草稿归属不明。
+ * 两条扩展消息谁先进入队列由 pi 内部的异步顺序决定，pi 不保证：pi 1.7 及以前扩展追加的消息在前，
+ * pi 1.8 起经 follow_up 排队时改写后的原消息在前。测试按 pi 实际的队列顺序核对放回结果。
+ */
+const EXTENSION_TEXTS = ["扩展辅助消息", "扩展固定正文"];
+const CONFIRMED_TEXT = "确定的排队消息";
 const CLOSE_TITLE = "停止 pi 进程并关闭会话";
 
 async function dispatch(page, value, button) {
@@ -78,9 +83,12 @@ async function noticeShown(page, shown = true, count = 1) {
   if (shown) { await byId(page, "restored-notice").waitFor(); assert.equal(await byId(page, "restored-notice").locator("span").textContent(), notice(count)); }
   else assert.equal(await byId(page, "restored-notice").count(), 0);
 }
-const batch = draft => [...CLEARED.map(value => ({ nodes: text(value), uncertain: false })), { nodes: draft, uncertain: true }];
+const batch = ({ draft, cleared }) => [...cleared.map(value => ({ nodes: text(value), uncertain: false })), { nodes: draft, uncertain: true }];
 
-/** 在当前会话中开始一轮挂起的回复，排入一条会被扩展改写的图片草稿和一条纯文字草稿。 */
+/**
+ * 在当前会话中开始一轮挂起的回复，排入一条会被扩展改写的图片草稿和一条纯文字草稿。
+ * 返回原图片草稿和 pi 队列中的文字顺序（停止时按这个顺序清出）。
+ */
 async function queueDrafts(s) {
   const { page, fixture } = s;
   await fixture.setScript({ fallback: { segments: [{ type: "text", text: "等待停止" }, { type: "hang" }] } });
@@ -98,36 +106,40 @@ async function queueDrafts(s) {
   const draft = await draftNodes(page);
   assert.deepEqual(draft.map(node => node.type), ["text", "image", "text"]);
   assert.equal(draft[1].assetId, assetId);
-  const queued = page.waitForResponse(response => response.url().endsWith("/control") && response.request().postDataJSON().draft?.some(node => node.assetId === assetId));
+  const accepted = page.waitForResponse(response => response.url().endsWith("/control") && response.request().postDataJSON().draft?.some(node => node.assetId === assetId));
   await byId(page, "follow-up").click();
-  assert.equal((await (await queued).json()).status, "accepted");
+  assert.equal((await (await accepted).json()).status, "accepted");
   await cleared(page);
-  await dispatch(page, CLEARED[2], "follow-up");
+  await dispatch(page, CONFIRMED_TEXT, "follow-up");
   await cleared(page);
-  await page.waitForFunction(count => document.querySelectorAll('[data-testid="queue"] .queued').length === count, CLEARED.length);
-  return draft;
+  await page.waitForFunction(count => document.querySelectorAll('[data-testid="queue"] .queued').length === count, EXTENSION_TEXTS.length + 1);
+  const { queue } = (await sessionView(s)).inFlight;
+  assert.deepEqual(queue.steering, []);
+  assert.deepEqual([...queue.followUp.slice(0, 2)].sort(), [...EXTENSION_TEXTS].sort(), "两条扩展消息先入队，先后由 pi 决定");
+  assert.equal(queue.followUp[2], CONFIRMED_TEXT, "之后提交的纯文字草稿排在最后");
+  return { draft, cleared: queue.followUp };
 }
-function assertStopped(result, draft) {
+function assertStopped(result, { draft, cleared }) {
   assert.equal(result.status, "done");
-  assert.deepEqual(result.clearedText, CLEARED);
-  assert.deepEqual(result.clearedDrafts, CLEARED.map(text));
+  assert.deepEqual(result.clearedText, cleared);
+  assert.deepEqual(result.clearedDrafts, cleared.map(text));
   assert.deepEqual(result.uncertainDrafts, [draft], "改写后的原图片草稿归属不明，必须交出");
 }
-const expected = (draft, existing = []) => prependDrafts([...CLEARED.map(text), draft], existing);
+const expected = ({ draft, cleared }, existing = []) => prependDrafts([...cleared.map(text), draft], existing);
 
 test("取回草稿 Chrome 停止后确定与归属不明的草稿都放回输入框，不弹确认框，刷新后仍在，删除后不复活", { timeout: 120_000 }, async t => {
   const s = await setup(t, replyScript("预热完成"), { serverOptions }); if (!s) return;
   const { page } = s;
   const b = await create(s, "放回乙");
   const a = await create(s, "放回甲");
-  const draft = await queueDrafts(s);
+  const queued = await queueDrafts(s);
   await byId(page, "composer").fill("现有草稿");
   const stopping = page.waitForResponse(response => response.url().endsWith("/control") && response.request().postDataJSON().command.type === "stop");
   await byId(page, "stop").click();
   const result = await (await stopping).json();
-  assertStopped(result, draft);
+  assertStopped(result, queued);
   await byId(page, "composer").locator(".chip[data-asset-id]").waitFor();
-  const want = expected(draft, text("现有草稿"));
+  const want = expected(queued, text("现有草稿"));
   assert.deepEqual(await draftNodes(page), want, "清出的草稿按原顺序放在现有草稿之前，归属不明的排在确定的之后");
   assert.deepEqual(await stored(page, await draftKey(page, a.ref.id)), want, "放回后立即写入该会话的草稿");
   assert.deepEqual(await pending(page, a.ref.id), []);
@@ -176,7 +188,7 @@ for (const kind of ["stop", "close"]) {
     const { page } = s;
     const b = await create(s, "迟到乙");
     const a = await create(s, "迟到甲");
-    const draft = await queueDrafts(s);
+    const queued = await queueDrafts(s);
     const deliver = latch(); let result; let bCloses = 0;
     await page.route("**/api/sessions/*/control", async route => {
       const url = route.request().url(); const body = route.request().postDataJSON();
@@ -194,7 +206,7 @@ for (const kind of ["stop", "close"]) {
       if (kind === "stop") await byId(page, "stop").click();
       else await page.getByTitle(CLOSE_TITLE, { exact: true }).click();
       await until(() => result);
-      assertStopped(result, draft);
+      assertStopped(result, queued);
       await choose(page, b);
       await byId(page, "composer").fill("乙的草稿");
       await page.getByTitle(CLOSE_TITLE, { exact: true }).click();
@@ -209,7 +221,7 @@ for (const kind of ["stop", "close"]) {
       assert.equal(await byId(page, "composer").innerText(), "乙的草稿", "A 的草稿不得进入 B 的输入框");
       assert.doesNotMatch(await toasts(page), /放回输入框|可能已经发送/);
       await noticeShown(page, false);
-      assert.deepEqual(await pending(page, a.ref.id), [batch(draft)], "A 的草稿存入 A 的待放回记录，逐条标记归属不明");
+      assert.deepEqual(await pending(page, a.ref.id), [batch(queued)], "A 的草稿存入 A 的待放回记录，逐条标记归属不明");
       assert.deepEqual(await pending(page, b.ref.id), []);
       await dialog.locator('[data-choice="cancel"]').click();
       await dialog.waitFor({ state: "detached" });
@@ -217,7 +229,7 @@ for (const kind of ["stop", "close"]) {
 
       await choose(page, a);
       await byId(page, "composer").locator(".chip[data-asset-id]").waitFor();
-      const want = expected(draft);
+      const want = expected(queued);
       assert.deepEqual(await draftNodes(page), want);
       assert.deepEqual(await stored(page, await draftKey(page, a.ref.id)), want);
       assert.deepEqual(await pending(page, a.ref.id), [], "放回后删除待放回记录");
@@ -249,7 +261,7 @@ test("取回草稿 Chrome 待放回的草稿在服务端同端口重启、重新
   const { page, context, fixture } = s;
   const b = await create(s, "重启乙");
   const a = await create(s, "重启甲");
-  const draft = await queueDrafts(s);
+  const queued = await queueDrafts(s);
   const deliver = latch(); let result;
   await page.route("**/api/sessions/*/control", async route => {
     if (!route.request().url().endsWith(`/${a.ref.id}/control`) || route.request().postDataJSON().command.type !== "stop") return route.continue();
@@ -260,7 +272,7 @@ test("取回草稿 Chrome 待放回的草稿在服务端同端口重启、重新
   try {
     await byId(page, "stop").click();
     await until(() => result);
-    assertStopped(result, draft);
+    assertStopped(result, queued);
     await choose(page, b);
     deliver.release();
     await until(async () => (await pending(page, a.ref.id)).length === 1);
@@ -280,7 +292,7 @@ test("取回草稿 Chrome 待放回的草稿在服务端同端口重启、重新
   await sessionItem(fresh, a.sessionFile).click();
   await fresh.waitForFunction(id => document.querySelector('[data-testid="chat"]')?.dataset.sessionId === id, a.ref.id);
   await byId(fresh, "composer").locator(".chip[data-asset-id]").waitFor();
-  assert.deepEqual(await draftNodes(fresh), expected(draft), "会话 id 取自会话文件，重启后仍对应原会话");
+  assert.deepEqual(await draftNodes(fresh), expected(queued), "会话 id 取自会话文件，重启后仍对应原会话");
   assert.deepEqual(await pending(fresh, a.ref.id), []);
   await noticeShown(fresh);
   // 旧页的连接一直保持，404 只有会话 B 的一次快照和至多一次 state 查询；新页的 404 由收尾的错误检查拦下。
@@ -292,14 +304,14 @@ test("R9-3 取回草稿 Chrome 有排队消息时在输入框执行 /quit，关�
   const s = await setup(t, replyScript("预热完成"), { serverOptions, allowedErrors: [/status of 409 \(Conflict\)/] }); if (!s) return;
   const { page } = s;
   const a = await create(s, "退出甲");
-  const draft = await queueDrafts(s);
+  const queued = await queueDrafts(s);
   const closing = page.waitForResponse(response => response.url().endsWith("/control") && response.request().postDataJSON().command.type === "close");
   await dispatch(page, "/quit");
-  assertStopped(await (await closing).json(), draft);
+  assertStopped(await (await closing).json(), queued);
   await page.getByText("未启动（发送消息后启动 pi）", { exact: true }).waitFor();
   await byId(page, "composer").locator(".chip[data-asset-id]").waitFor();
   await settled(page);
-  const want = expected(draft);
+  const want = expected(queued);
   assert.deepEqual(await draftNodes(page), want, "已执行的 /quit 不得留在输入框");
   assert.doesNotMatch(await byId(page, "composer").innerText(), /\/quit/);
   await page.waitForFunction(({ key, value }) => localStorage.getItem(key) === value, { key: await draftKey(page, a.ref.id), value: JSON.stringify(want) });
@@ -311,7 +323,7 @@ test("R9-1 取回草稿 Chrome 浏览器存储写入失败时草稿留在内存�
   const { page } = s;
   const b = await create(s, "配额乙");
   const a = await create(s, "配额甲");
-  const draft = await queueDrafts(s);
+  const queued = await queueDrafts(s);
   const deliver = latch(); let result;
   await page.route("**/api/sessions/*/control", async route => {
     if (!route.request().url().endsWith(`/${a.ref.id}/control`) || route.request().postDataJSON().command.type !== "stop") return route.continue();
@@ -322,7 +334,7 @@ test("R9-1 取回草稿 Chrome 浏览器存储写入失败时草稿留在内存�
   try {
     await byId(page, "stop").click();
     await until(() => result);
-    assertStopped(result, draft);
+    assertStopped(result, queued);
     await choose(page, b);
     // 模拟配额已满：之后所有 pi-pane 草稿记录的写入都抛出 QuotaExceededError。
     await page.evaluate(() => {
@@ -340,7 +352,7 @@ test("R9-1 取回草稿 Chrome 浏览器存储写入失败时草稿留在内存�
   } finally { deliver.release(); await page.unrouteAll({ behavior: "wait" }); }
   await choose(page, a);
   await byId(page, "composer").locator(".chip[data-asset-id]").waitFor();
-  assert.deepEqual(await draftNodes(page), expected(draft), "内存中的草稿放回原会话输入框");
+  assert.deepEqual(await draftNodes(page), expected(queued), "内存中的草稿放回原会话输入框");
   await byId(page, "unsaved-notice").waitFor();
   assert.match(await byId(page, "unsaved-notice").textContent(), /只保存到页面关闭前/);
   await noticeShown(page);
@@ -349,7 +361,7 @@ test("R9-1 取回草稿 Chrome 浏览器存储写入失败时草稿留在内存�
   await choose(page, b);
   assert.equal(await byId(page, "unsaved-notice").count(), 0);
   await choose(page, a);
-  assert.deepEqual(await draftNodes(page), expected(draft));
+  assert.deepEqual(await draftNodes(page), expected(queued));
   await byId(page, "unsaved-notice").waitFor();
 });
 
@@ -371,7 +383,7 @@ for (const [back, newline] of [[false, false], [true, false], [true, true]]) {
     const { page } = s;
     const b = await create(s, "切走乙");
     const a = await create(s, "切走甲");
-    const draft = await queueDrafts(s);
+    const queued = await queueDrafts(s);
     const deliver = latch(); let result;
     await page.route("**/api/sessions/*/control", async route => {
       if (!route.request().url().endsWith(`/${a.ref.id}/control`) || route.request().postDataJSON().command.type !== "close") return route.continue();
@@ -386,7 +398,7 @@ for (const [back, newline] of [[false, false], [true, false], [true, true]]) {
       if (newline) await page.keyboard.press("Shift+Enter");
       await editor.press("Enter");
       await until(() => result);
-      assertStopped(result, draft);
+      assertStopped(result, queued);
       assert.equal(await editor.innerText(), "", "提交即清空输入框");
       const inFlight = await flights(page, a.ref.id);
       assert.equal(inFlight.length, 1, "提交内容存为在途提交");
@@ -400,11 +412,14 @@ for (const [back, newline] of [[false, false], [true, false], [true, true]]) {
       const delivered = page.waitForResponse(response => response.url().endsWith(`/${a.ref.id}/control`) && response.request().postDataJSON().command.type === "close");
       deliver.release(); await (await delivered).finished(); await settled(page);
     } finally { deliver.release(); await page.unrouteAll({ behavior: "wait" }); }
-    const want = expected(draft);
+    const want = expected(queued);
+    // 在途记录在整个提交结束时删除，关闭的响应到达后还要领取清出的草稿（claim 请求），settled() 不等这个请求。
+    // 最多等 10 秒，仍未删除时由下面的断言报告。
+    await until(async () => (await flights(page, a.ref.id)).length === 0).catch(() => {});
     assert.deepEqual(await flights(page, a.ref.id), [], "送达后丢弃在途提交");
     if (!back) {
       assert.equal(await stored(page, await draftKey(page, a.ref.id)), null);
-      assert.deepEqual(await pending(page, a.ref.id), [batch(draft)]);
+      assert.deepEqual(await pending(page, a.ref.id), [batch(queued)]);
       assert.equal(await byId(page, "composer").innerText(), "", "B 的输入框不受影响");
       await choose(page, a);
     }

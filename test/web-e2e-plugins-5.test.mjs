@@ -103,7 +103,11 @@ test("插件输入框的在途提交：首次结果回来前刷新，原文按�
   hold = false;
   plugin().releaseSend();
   await hung.locator('[data-testid="action-query"]').click();
-  await byId(page, "toast").filter({ hasText: "已送达，请删去输入框里放回的文字" }).waitFor();
+  const delivered = byId(page, "toast").filter({ hasText: "已送达，请删去输入框里放回的文字" });
+  await delivered.waitFor();
+  // 提示显示 5 秒，下面 composer 动作的查询可能在它消失前完成。先关掉这一条，下面等到的才是那次查询的新提示。
+  await delivered.getByRole("button", { name: "关闭" }).click({ timeout: 2_000 }).catch(() => {});
+  await delivered.waitFor({ state: "detached" });
   await until(async () => (await byId(page, "action-pending").count()) === 0);
   assert.equal(queries.length, 2, "挂起的查询结束后，再次点击发出新的查询");
   await page.unroute("**/sessions/a/send");
@@ -120,7 +124,7 @@ test("插件输入框的在途提交：首次结果回来前刷新，原文按�
   assert.equal(await value(page), "响应挂起的留言");
   plugin().composerMode = "ok"; plugin().releaseNote();
   await hungNote.locator('[data-testid="action-query"]').click();
-  await byId(page, "toast").filter({ hasText: "已送达，请删去输入框里放回的文字" }).waitFor();
+  await delivered.waitFor();
   await editor(page).fill("");
 
   // 持久表单的查询挂起：浏览器超时只说明这次查询没有成功，原来的“等待处理”不改成结果未知，弹窗不关，之后可以再查。
