@@ -190,17 +190,21 @@ export async function submitForm(form: FormSpec, outcome: FormOutcome, retry?: F
 }
 
 /**
- * 用同一个幂等键查询一次已提交表单的当前状态；同一表单的查询进行中时共用它。返回 true 表示弹窗可以关闭；
- * 这次查询没有成功时只提示，返回 false，弹窗留着以便再查。
+ * 用同一个幂等键查询一次已提交表单的当前状态；同一表单的查询进行中时共用它。close 为 true 表示弹窗可以关闭；
+ * 这次查询没有成功时提示，close 为 false，error 为错误文字，由弹窗显示在弹窗内（提示列在遮罩之下），弹窗留着以便再查。
  */
-const formQueries = new Map<string, Promise<boolean>>();
-export function queryForm(form: FormSpec): Promise<boolean> | undefined {
+export interface FormQueryResult { close: boolean; error?: string }
+const formQueries = new Map<string, Promise<FormQueryResult>>();
+export function queryForm(form: FormSpec): Promise<FormQueryResult> | undefined {
   const key = formKey(form.source, form.id);
   const running = formQueries.get(key);
   if (running) return running;
   const busy = formBusy.get()[key];
   if (!busy) return undefined;
-  const query = submitForm(form, busy.outcome, busy).catch((error) => { toast((error as Error).message, "error"); return !(error instanceof FormQueryFailed); })
+  const query = submitForm(form, busy.outcome, busy).then((close): FormQueryResult => ({ close }), (error): FormQueryResult => {
+    toast((error as Error).message, "error");
+    return error instanceof FormQueryFailed ? { close: false, error: (error as Error).message } : { close: true };
+  })
     .finally(() => { formQueries.delete(key); });
   formQueries.set(key, query);
   return query;
@@ -219,7 +223,7 @@ export function queryOp(op: PendingOp): Promise<unknown> { return op.query(); }
 const opHost: OpHost = {
   show: (entry) => pendingOps.set((list) => [...list.filter((a) => a.key !== entry.key), entry]),
   hide: settleOp,
-  toast: (message, level) => toast(message, level),
+  toast: (message, level, sticky) => toast(message, level, sticky),
 };
 /** 新建一次操作；调用方随后调用 run() 发出首次请求。 */
 export function newOperation(options: OpOptions): Operation { return new Operation(options, opHost); }
