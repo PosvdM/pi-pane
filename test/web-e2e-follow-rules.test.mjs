@@ -2,6 +2,8 @@
 // 一个用户动作只用一个 requestId；每个控制请求都登记、去向与发起会话不同就跟随；sessionStorage 中的登记只属于写入它的标签页。
 import test from "node:test";
 import assert from "node:assert/strict";
+import { mkdir, writeFile } from "node:fs/promises";
+import path from "node:path";
 import { until } from "./fixtures/helpers.mjs";
 import { request, snapshot } from "./fixtures/client.mjs";
 import { allowConflicts, notHostedQuery } from "./fixtures/conflicts.mjs";
@@ -61,9 +63,11 @@ test("第三轮 P1：新建会话先执行 /name 标题，服务端冷启动后�
   await conflicts.verify();
 });
 
-test("第三轮 P1：等待项目信任决定时复制标签页，复制出来的页面不按复制来的登记跟随，只有发出请求的页面跟随", { timeout: 120_000 }, async t => {
+test("第三轮 P1：首次发送等待项目信任决定时复制标签页，复制出来的页面不按复制来的登记跟随，只有发出请求的页面跟随", { timeout: 120_000 }, async t => {
   const s = await setup(t, reply); if (!s) return;
   const { page, fixture } = s;
+  // 项目带自己的 pi 设置时，pi 启动前询问是否信任这个项目（trust.test.mjs 同样如此）：冷启动请求停在服务端等待用户决定。
+  await mkdir(path.join(fixture.cwd, ".pi"), { recursive: true }); await writeFile(path.join(fixture.cwd, ".pi", "settings.json"), "{}");
   const conflicts = allowConflicts(page, [notHostedQuery()]);
   await newSession(page, fixture);
   const provisional = await chatId(page);
@@ -72,6 +76,7 @@ test("第三轮 P1：等待项目信任决定时复制标签页，复制出来�
   await byId(page, "trust-yes").waitFor({ timeout: 30_000 });
   // 浏览器“复制标签页”会复制 sessionStorage（tabId、lastSession 和跟随登记）：新页在加载前写入同样的内容。
   const copied = await page.evaluate(() => JSON.stringify(Object.entries(sessionStorage)));
+  assert.ok(copied.includes("pi-pane.switches"), "发出请求的页面已登记");
   const duplicate = observePage(await s.context.newPage()); s.pages.push(duplicate); duplicate.setDefaultTimeout(15_000);
   const duplicateConflicts = allowConflicts(duplicate, [notHostedQuery()]);
   await duplicate.addInitScript(entries => { if (!sessionStorage.getItem("pi-pane.copied")) { for (const [key, value] of JSON.parse(entries)) sessionStorage.setItem(key, value); sessionStorage.setItem("pi-pane.copied", "1"); } }, copied);
