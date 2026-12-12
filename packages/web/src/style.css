@@ -139,9 +139,13 @@ a { color: var(--accent); }
 .img-label { color: var(--accent); position: relative; cursor: default; }
 .img-pop { position: absolute; bottom: 100%; left: 0; z-index: 5; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 4px; }
 
-/* 输入框 */
-.composer-wrap { position: relative; border-top: 1px solid var(--line); background: var(--panel); padding: 8px 16px 10px; }
-.composer-wrap > * { max-width: 860px; margin-left: auto; margin-right: auto; }
+/*
+ * 输入框。会话视图的高度不够时（提示列、横幅较多，草稿很长），输入框区域可以收缩：编辑区先缩小（不低于 44px，内部滚动），
+ * 操作栏（“停止”“发送”等）不收缩，始终留在窗口内。内容最宽 860px，居中：左右内边距至少 16px，窗口较宽时补足到内容只占 860px。
+ */
+.composer-wrap { position: relative; border-top: 1px solid var(--line); background: var(--panel); padding: 8px max(16px, calc((100% - 860px) / 2)) 10px; display: flex; flex-direction: column; min-height: 0; }
+.composer-wrap > * { flex: none; }
+.composer-wrap > .composer { flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column; }
 .queue { font-size: 12px; margin-bottom: 6px; }
 .queued { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .badge { display: inline-block; font-size: 11px; border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; margin-right: 6px; }
@@ -155,7 +159,7 @@ a { color: var(--accent); }
 .badge.warn { color: var(--warn); border-color: var(--warn); }
 .composer { border: 1px solid var(--line); border-radius: 10px; background: var(--bg); }
 .composer:focus-within { border-color: var(--accent); }
-.editor { min-height: 44px; max-height: 40vh; overflow-y: auto; padding: 10px 12px; outline: none; white-space: pre-wrap; word-break: break-word; counter-reset: image; }
+.editor { flex: 0 1 auto; min-height: 44px; max-height: 40vh; overflow-y: auto; padding: 10px 12px; outline: none; white-space: pre-wrap; word-break: break-word; counter-reset: image; }
 .editor.empty::before { content: attr(data-placeholder); color: var(--muted); pointer-events: none; position: absolute; }
 .editor[contenteditable="false"] { opacity: .6; }
 .chip { display: inline-block; counter-increment: image; background: var(--accent-soft); color: var(--accent); border-radius: 4px; padding: 0 4px; margin: 0 1px; font-size: 13px; cursor: grab; user-select: all; }
@@ -163,7 +167,7 @@ a { color: var(--accent); }
 .chip.expired { background: var(--err-soft); color: var(--danger); text-decoration: line-through; }
 .chip.expired::after { content: " 图片已过期，请重新添加"; text-decoration: none; }
 .chip-preview { position: fixed; transform: translateY(-100%); max-width: 256px; max-height: 256px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); z-index: 20; pointer-events: none; }
-.composer-actions { display: flex; align-items: center; gap: 8px; padding: 4px 8px 6px; }
+.composer-actions { flex: none; display: flex; align-items: center; gap: 8px; padding: 4px 8px 6px; }
 .completion { position: absolute; bottom: 100%; left: 16px; right: 16px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 20px rgba(0,0,0,.12); max-height: 320px; overflow-y: auto; z-index: 10; }
 .completion-item { display: flex; gap: 10px; padding: 5px 12px; cursor: pointer; font-size: 13px; }
 .completion-item.active { background: var(--accent-soft); }
@@ -198,9 +202,9 @@ a { color: var(--accent); }
 .dialog-error { margin: 8px 0; padding: 6px 10px; border-radius: 6px; background: var(--err-soft); color: var(--danger); font-size: 13px; white-space: pre-wrap; word-break: break-word; }
 /*
  * 提示列（app.tsx 的 ToastColumn）在文档流中占位，放在工作区顶部、会话视图之前，各条靠右：出现时把会话视图往下推，
- * 不盖住任何控件。左侧留出“☰”按钮（.sidebar-toggle）的宽度；提示很多时列内滚动，会话视图至少留下一半高度。
+ * 不盖住任何控件。左侧留出“☰”按钮（.sidebar-toggle）的宽度；提示很多时列内滚动，最多占工作区高度的 30%，输入框的操作栏始终可见。
  */
-.toast-column { flex: none; display: flex; flex-direction: column; align-items: flex-end; padding: 0 12px 0 44px; max-height: 50%; overflow-y: auto; }
+.toast-column { flex: none; display: flex; flex-direction: column; align-items: flex-end; padding: 0 12px 0 44px; max-height: 30%; overflow-y: auto; }
 .toast-column:has(.toast) { padding-top: 8px; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
 .toasts { display: flex; flex-direction: column; gap: 8px; width: min(380px, 100%); }
 .toasts:not(:empty) + .toasts { margin-top: 8px; }

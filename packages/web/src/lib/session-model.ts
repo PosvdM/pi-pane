@@ -16,9 +16,7 @@ export interface ModelState {
 export type ApplyResult = "applied" | "duplicate" | "resync";
 
 export function fromSnapshot(view: PaneSessionView): ModelState {
-  // 托管进程已切换的会话：快照带 replacedBy（刷新或重新打开后不会再收到 pane_session_replaced 事件），同样显示切换横幅。
-  return { view: structuredClone(view), entries: (view.entries as Entry[]).slice(), diagnostics: [], version: 0,
-    ...(view.replacedBy ? { replaced: { newRef: view.replacedBy.newRef, reason: view.replacedBy.reason } } : {}) };
+  return { view: structuredClone(view), entries: (view.entries as Entry[]).slice(), diagnostics: [], version: 0 };
 }
 
 export function prependHistory(state: ModelState, entries: Entry[], historyBefore: string | null): void {

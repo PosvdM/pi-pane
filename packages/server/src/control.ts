@@ -5,10 +5,15 @@ function canonical(value: any): string {
   if (Array.isArray(value)) return "[" + value.map(canonical).join(",") + "]";
   return "{" + Object.keys(value).sort().map((key) => JSON.stringify(key) + ":" + canonical(value[key])).join(",") + "}";
 }
+/**
+ * 按 requestId 去重的请求记录，结束后保留 24 小时。session 是控制请求的去向：登记时为请求发往的会话，
+ * 请求引起会话切换时由 retarget 改为切换到的会话（architecture.md“会话切换”），供 GET /api/requests/:requestId 查询。
+ */
+interface LedgerRecord { hash: string; priority: boolean; finished?: number; result?: any; error?: unknown; session?: string }
 export class RequestLedger {
-  private records = new Map<string, { hash: string; priority: boolean; finished?: number; result?: any; error?: unknown }>();
+  private records = new Map<string, LedgerRecord>();
   constructor(private readonly now = Date.now, private readonly waitMs = 30000, private readonly maxPending = 256, private readonly maxPriorityPending = 16) {}
-  execute<T>(id: string, content: unknown, action: () => Promise<T>, priority = false): Promise<T | { status: "pending" }> {
+  execute<T>(id: string, content: unknown, action: () => Promise<T>, priority = false, session?: string): Promise<T | { status: "pending" }> {
     assert(typeof id === "string" && id.length >= 1 && id.length <= 256, "invalidRequestId", "requestId 必须为 1 到 256 个字符");
     this.sweep(); const hash = createHash("sha256").update(canonical(content)).digest("hex"); const previous = this.records.get(id);
     if (previous) {
@@ -18,12 +23,19 @@ export class RequestLedger {
     }
     const pending = [...this.records.values()].filter(record => record.finished === undefined && record.priority === priority).length;
     assert(pending < (priority ? this.maxPriorityPending : this.maxPending), "pendingLimit", "待完成请求过多，请稍后重试", 429);
-    const record: { hash: string; priority: boolean; finished?: number; result?: any; error?: unknown } = { hash, priority }; this.records.set(id, record);
+    const record: LedgerRecord = { hash, priority, ...(session !== undefined ? { session } : {}) }; this.records.set(id, record);
     const operation = Promise.resolve().then(action).then((result) => { record.finished = this.now(); record.result = structuredClone(result); return result; }, (error) => { record.finished = this.now(); record.error = error; throw error; });
     // HTTP 等待到期只返回 pending；底层操作继续写入同一条幂等记录。
     let timer: ReturnType<typeof setTimeout>;
     const waiting = new Promise<{ status: "pending" }>((resolve) => { timer = setTimeout(() => resolve({ status: "pending" }), this.waitMs); });
     return Promise.race([operation, waiting]).finally(() => clearTimeout(timer));
+  }
+  /** 控制请求 id 引起会话切换后，把它的去向改为切换到的会话。不是控制请求或已不在记录中时忽略。 */
+  retarget(id: string, session: string): void { const record = this.records.get(id); if (record?.session !== undefined) record.session = session; }
+  /** 控制请求的去向和是否已结束；不是控制请求、没收到或已过期时为 undefined。 */
+  landing(id: string): { session: string; finished: boolean } | undefined {
+    const record = this.records.get(id);
+    return record?.session !== undefined ? { session: record.session, finished: record.finished !== undefined } : undefined;
   }
   sweep(): void { for (const [id, record] of this.records) if (record.finished !== undefined && this.now() - record.finished > 86400000) this.records.delete(id); }
 }

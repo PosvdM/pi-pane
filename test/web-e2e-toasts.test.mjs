@@ -98,6 +98,9 @@ test("#43 提示列在文档流中占位：宽窗口和窄窗口下，很长的�
   // 提示消失后提示列收回，会话视图回到工作区顶部。
   await byId(page, "toast").first().locator('[aria-label="关闭"]').click();
   await byId(page, "notification").locator('[aria-label="关闭"]').click();
+  // 提示列内滚动时，关闭通知后剩下的提示可能移到鼠标下，悬停会暂停计时：先把鼠标移到输入框上方的消息区。
+  const messages = await page.locator(".messages").boundingBox();
+  await page.mouse.move(messages.x + messages.width / 2, messages.y + messages.height - 10);
   await until(async () => (await page.locator('[data-testid="toast"], [data-testid="notification"]').count()) === 0);
   const [main, head] = await Promise.all([page.locator(".main").boundingBox(), page.locator(".chat-head").boundingBox()]);
   assert.ok(Math.abs(head.y - main.y) <= 1, `提示全部消失后标题栏回到工作区顶部（标题栏 y=${head.y}，工作区 y=${main.y}）`);
@@ -221,4 +224,45 @@ test("#43 弹窗内操作失败：切换模型被拒、持久表单的“查询�
   plugin().finishPending({ status: "accepted", message: "答复已处理" });
   await byId(page, "form-query").click();
   await byId(page, "form-dialog").waitFor({ state: "detached" });
+});
+
+/** 输入框操作栏的按钮在视口内，按钮中心的最上层元素是按钮本身或其后代。 */
+async function assertActionsReachable(page, ids, label) {
+  const result = await page.evaluate(ids => ids.map(id => {
+    const button = document.querySelector(`[data-testid="${id}"]`);
+    if (!button) return { id, missing: true };
+    const r = button.getBoundingClientRect();
+    const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    return { id, inside: r.top >= 0 && r.bottom <= innerHeight && r.left >= 0 && r.right <= innerWidth, reachable: !!hit && (hit === button || button.contains(hit)), at: [Math.round(r.top), Math.round(r.bottom)], viewport: innerHeight };
+  }), ids);
+  for (const b of result) {
+    assert.ok(!b.missing, `${label}：没有找到按钮 ${b.id}`);
+    assert.ok(b.inside, `${label}：按钮 ${b.id}（纵坐标 ${b.at}）超出视口（高 ${b.viewport}）`);
+    assert.ok(b.reachable, `${label}：按钮 ${b.id}（纵坐标 ${b.at}）的中心被别的元素盖住`);
+  }
+}
+
+test("#43 长草稿加多条通知（P1-4）：提示列有高度上限，输入框的“停止”“追加”“排队”和“发送”始终在窗口内、可以点中", { timeout: 180_000 }, async t => {
+  const running = { fallback: { segments: [{ type: "text", text: "运行中" }, { type: "hang" }] } };
+  const s = await setup(t, running, { serverOptions: () => ({ plugins: [pluginDir] }) }); if (!s) return;
+  const { page, fixture } = s;
+  await page.setViewportSize({ width: 1200, height: 768 });
+  await newSession(page, fixture);
+  await send(page, "开始一轮不会结束的运行");
+  await byId(page, "stop").waitFor();
+  for (const id of ["first", "second"]) {
+    plugin().notify({ id: "long-" + id, level: "error", title: `插件后台报告的错误（${id}）`, body: "同步任务连续失败，请检查网络连接和服务状态。\n\n".repeat(4) + "详细信息：" + "超时。".repeat(20) });
+  }
+  await until(async () => (await byId(page, "notification").count()) >= 2);
+  await byId(page, "composer").fill(Array.from({ length: 25 }, (_, i) => `第 ${i + 1} 行草稿`).join("\n"));
+  await byId(page, "composer").press("Escape");
+  await assertActionsReachable(page, ["stop", "steer", "follow-up"], "运行中");
+  const column = await byId(page, "toast-column").boundingBox(); const main = await page.locator("main.main").boundingBox();
+  assert.ok(column.height <= main.height * 0.3 + 1, `提示列高 ${column.height}，不超过工作区（${main.height}）的 30%`);
+  // 不加 force 点击“停止”：按钮可以点中，运行停止后出现“发送”。
+  await byId(page, "stop").click({ timeout: 5000 });
+  await byId(page, "send").waitFor();
+  await idle(s);
+  await assertActionsReachable(page, ["send"], "停止后");
+  assert.match(await byId(page, "composer").innerText(), /第 25 行草稿/, "草稿还在输入框中");
 });

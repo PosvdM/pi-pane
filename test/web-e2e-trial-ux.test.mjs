@@ -5,11 +5,11 @@ import { utimes, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { until } from "./fixtures/helpers.mjs";
 import { byId, idle, newSession, secondTab, send, setup } from "./fixtures/web-e2e.mjs";
+import { allowConflicts, notHostedQuery, rejectedPrompt } from "./fixtures/conflicts.mjs";
+import { open as openFile, snapshot } from "./fixtures/client.mjs";
 import { batchPrefix, draftPrefix, flightPrefix } from "../packages/web/src/lib/restored.ts";
 
 const pluginDir = fileURLToPath(new URL("./fixtures/ui-plugin/", import.meta.url));
-/** 被拒绝的发送在控制台留下 409 的资源加载错误。 */
-const rejected = { allowedErrors: [/status of 409/] };
 const chatId = page => page.evaluate(() => document.querySelector('[data-testid="chat"]')?.getAttribute("data-session-id") ?? null);
 const composerText = page => page.evaluate(() => document.querySelector('[data-testid="composer"]')?.innerText ?? null);
 const errorToasts = async page => (await page.locator('[data-testid="toast"].error').allTextContents()).join("\n");
@@ -63,8 +63,10 @@ async function typeMessage(page, text) {
 }
 
 test("#42 冷启动时第一条消息被 pi 拒绝：会话 id 改变、本页跟随后，提示错误并把消息放回新会话的输入框；原 id 下不留记录", { timeout: 120_000 }, async t => {
-  const s = await setup(t, { noApiKey: true, fallback: { segments: [{ type: "text", text: "不应回复" }] } }, rejected); if (!s) return;
+  const s = await setup(t, { noApiKey: true, fallback: { segments: [{ type: "text", text: "不应回复" }] } }); if (!s) return;
   const { page, fixture } = s;
+  // 被拒绝的发送在控制台留下 409 的资源加载错误：只放行 pi 拒绝发送的 409。
+  const conflicts = allowConflicts(page, [rejectedPrompt]);
   await newSession(page, fixture);
   const provisional = await chatId(page); assert.ok(provisional);
   // 扣住发送的响应，等本页跟随到新 id 后才交给页面：这是 #42 的现场（拒绝响应属于跟随前的导航）。
@@ -90,11 +92,14 @@ test("#42 冷启动时第一条消息被 pi 拒绝：会话 id 改变、本页�
   await restored(page, "冷启动的第一条消息");
   assert.equal(await chatId(page), followedId);
   await until(async () => /API key/i.test(await errorToasts(page)));
+  await conflicts.verify();
 });
 
-test("#42 拒绝响应先于会话替换事件到达：按原会话快照的 replacedBy 认出是本次发送引起的切换，跟随新会话并放回消息", { timeout: 120_000 }, async t => {
-  const s = await setup(t, { noApiKey: true, fallback: { segments: [{ type: "text", text: "不应回复" }] } }, rejected); if (!s) return;
+test("#42 拒绝响应先于会话替换事件到达：按服务端记录的这次请求的去向跟随新会话并放回消息", { timeout: 120_000 }, async t => {
+  const s = await setup(t, { noApiKey: true, fallback: { segments: [{ type: "text", text: "不应回复" }] } }); if (!s) return;
   const { page, fixture } = s;
+  // 被拒绝的发送在控制台留下 409 的资源加载错误：只放行 pi 拒绝发送的 409。
+  const conflicts = allowConflicts(page, [rejectedPrompt]);
   // 扣住 pane_session_replaced 及其后的全部推送，直到测试结束。
   const held = [];
   await page.routeWebSocket(/\/ws$/, ws => {
@@ -114,11 +119,14 @@ test("#42 拒绝响应先于会话替换事件到达：按原会话快照的 rep
   assert.ok(held.length > 0, "替换事件仍被扣住");
   await until(async () => /API key/i.test(await errorToasts(page)));
   assert.deepEqual(await recordsOf(page, provisional), [], "原 id 下没有遗留的草稿、待放回记录和在途记录");
+  await conflicts.verify();
 });
 
 test("#42 冷启动跟随新会话后、拒绝响应到达前刷新页面：刷新后在新会话中取回这条消息", { timeout: 120_000 }, async t => {
-  const s = await setup(t, { noApiKey: true, fallback: { segments: [{ type: "text", text: "不应回复" }] } }, rejected); if (!s) return;
+  const s = await setup(t, { noApiKey: true, fallback: { segments: [{ type: "text", text: "不应回复" }] } }); if (!s) return;
   const { page, fixture } = s;
+  // 被拒绝的发送在控制台留下 409 的资源加载错误：只放行 pi 拒绝发送的 409。
+  const conflicts = allowConflicts(page, [rejectedPrompt]);
   const held = await holdControl(page);
   const { provisional, followed } = await coldStart(page, fixture, "刷新前发出的第一条");
   await until(() => held.arrived);
@@ -130,11 +138,14 @@ test("#42 冷启动跟随新会话后、拒绝响应到达前刷新页面：刷�
   await restored(page, "刷新前发出的第一条");
   await byId(page, "restored-notice").waitFor();
   assert.deepEqual(await recordsOf(page, provisional), []);
+  await conflicts.verify();
 });
 
-test("#42 冷启动的替换事件和拒绝响应都没到时刷新页面：刷新后按原会话快照跟随新会话并取回这条消息", { timeout: 120_000 }, async t => {
-  const s = await setup(t, { noApiKey: true, fallback: { segments: [{ type: "text", text: "不应回复" }] } }, rejected); if (!s) return;
+test("#42 冷启动的替换事件和拒绝响应都没到时刷新页面：刷新后按服务端记录的去向跟随新会话并取回这条消息", { timeout: 120_000 }, async t => {
+  const s = await setup(t, { noApiKey: true, fallback: { segments: [{ type: "text", text: "不应回复" }] } }); if (!s) return;
   const { page, fixture } = s;
+  // 被拒绝的发送在控制台留下 409 的资源加载错误：只放行 pi 拒绝发送的 409。
+  const conflicts = allowConflicts(page, [rejectedPrompt]);
   let holding = true;
   await page.routeWebSocket(/\/ws$/, ws => {
     const server = ws.connectToServer(); let blocked = false;
@@ -155,11 +166,14 @@ test("#42 冷启动的替换事件和拒绝响应都没到时刷新页面：刷�
   await until(async () => { const id = await chatId(page); return id !== null && id !== provisional; });
   await restored(page, "未跟随就刷新");
   assert.deepEqual(await recordsOf(page, provisional), []);
+  await conflicts.verify();
 });
 
 test("#42 冷启动跟随新会话后切到别的会话，拒绝响应才到：新会话出现在侧栏，回到它时消息在输入框中", { timeout: 120_000 }, async t => {
-  const s = await setup(t, { noApiKey: true, fallback: { segments: [{ type: "text", text: "不应回复" }] } }, rejected); if (!s) return;
+  const s = await setup(t, { noApiKey: true, fallback: { segments: [{ type: "text", text: "不应回复" }] } }); if (!s) return;
   const { page, fixture } = s;
+  // 被拒绝的发送在控制台留下 409 的资源加载错误：只放行 pi 拒绝发送的 409。
+  const conflicts = allowConflicts(page, [rejectedPrompt]);
   await archived(fixture, "elsewhere", ["别处的会话", "回复"]);
   await byId(page, "refresh-tree").click(); await row(page, "elsewhere").waitFor();
   const held = await holdControl(page);
@@ -174,13 +188,54 @@ test("#42 冷启动跟随新会话后切到别的会话，拒绝响应才到：�
   await row(page, followed).click();
   await until(async () => (await chatId(page)) === followed);
   await restored(page, "切走前发出的第一条");
+  await conflicts.verify();
+});
+
+test("#42 冷启动请求已到达服务端、本页还不知道去向时切到别的会话再刷新：新会话出现在侧栏，打开后取回这条消息（P0）", { timeout: 120_000 }, async t => {
+  const s = await setup(t, { noApiKey: true, fallback: { segments: [{ type: "text", text: "不应回复" }] } }); if (!s) return;
+  const { page, fixture } = s;
+  const conflicts = allowConflicts(page, [rejectedPrompt]);
+  await archived(fixture, "elsewhere", ["别处的会话", "回复"]);
+  await byId(page, "refresh-tree").click(); await row(page, "elsewhere").waitFor();
+  // 扣住 pane_session_replaced 及其后的推送和发送的响应：本页一直不知道这次发送落到了哪个会话。
+  let holding = true;
+  await page.routeWebSocket(/\/ws$/, ws => {
+    const server = ws.connectToServer(); let blocked = false;
+    server.onMessage(message => { if (holding && (blocked || String(message).includes("pane_session_replaced"))) { blocked = true; return; } ws.send(message); });
+  });
+  await page.reload(); await byId(page, "sidebar").waitFor();
+  const held = await holdControl(page);
+  await newSession(page, fixture);
+  const provisional = await chatId(page);
+  const { sessionFile } = await snapshot(s.server, provisional);
+  await typeMessage(page, "关闭前发出的第一条");
+  await byId(page, "composer").press("Enter");
+  await trustWhile(page, async () => held.arrived);
+  assert.equal(await chatId(page), provisional, "切走前还在原会话");
+  await row(page, "elsewhere").click();
+  await until(async () => (await chatId(page)) === "elsewhere");
+  holding = false;
+  await page.reload(); await byId(page, "sidebar").waitFor();
+  held.release();
+  await page.unroute("**/api/sessions/*/control");
+  // 原会话的文件现在属于 pi 分配的新会话（从侧栏按文件打开得到它）。
+  const formal = (await openFile(s.server, fixture, { sessionFile })).ref.id;
+  assert.notEqual(formal, provisional);
+  await row(page, formal).waitFor({ timeout: 30_000 });
+  await row(page, formal).click();
+  await until(async () => (await chatId(page)) === formal);
+  await restored(page, "关闭前发出的第一条");
+  await byId(page, "restored-notice").waitFor();
+  assert.deepEqual(await recordsOf(page, provisional), [], "临时会话名下不留记录");
+  await conflicts.verify();
 });
 
 test("#42 冷启动发送成功后，另一标签页在同一会话执行 /new：本页不跟随，草稿留在原会话", { timeout: 120_000 }, async t => {
   // 另一标签页的 /new 先使控制 revision 变化，本页 200 毫秒后查询状态（session.ts 的 scheduleStateRefresh），这时原会话的进程正在换绑，
-  // 服务端回 409 notHosted，前端忽略这次查询。main 上同样如此，与本页是否跟随无关，所以只放行这个会话的状态查询的 409。
-  const s = await setup(t, { fallback: { segments: [{ type: "text", text: "好的" }] } }, { allowedErrors: [/status of 409 \(Conflict\) @ \S+\/api\/sessions\/kept\/query$/] }); if (!s) return;
+  // 服务端回 409 notHosted，前端忽略这次查询。main 上同样如此，与本页是否跟随无关，所以只放行这个会话的状态、统计和命令列表查询的 notHosted。
+  const s = await setup(t, { fallback: { segments: [{ type: "text", text: "好的" }] } }); if (!s) return;
   const { page, fixture } = s;
+  const conflicts = allowConflicts(page, [notHostedQuery("kept")]);
   await archived(fixture, "kept", ["已有的会话", "回复"]);
   await byId(page, "refresh-tree").click(); await row(page, "kept").click();
   await until(async () => (await chatId(page)) === "kept");
@@ -189,6 +244,7 @@ test("#42 冷启动发送成功后，另一标签页在同一会话执行 /new�
   assert.equal(await chatId(page), "kept", "已有存档的会话冷启动后 id 不变");
   await typeMessage(page, "本页没发出的草稿");
   const other = await secondTab(s);
+  const otherConflicts = allowConflicts(other, [notHostedQuery("kept")]);
   await send(other, "/new");
   await until(async () => { const id = await chatId(other); return id !== null && id !== "kept"; });
   await byId(page, "replaced-banner").waitFor();
@@ -196,11 +252,14 @@ test("#42 冷启动发送成功后，另一标签页在同一会话执行 /new�
   assert.equal(await chatId(page), "kept", "另一标签页引起的切换不跟随");
   assert.equal(await composerText(page), "本页没发出的草稿");
   assert.deepEqual(await recordsOf(page, await chatId(other)), [], "草稿没有被搬到另一标签页新建的会话");
+  await conflicts.verify(); await otherConflicts.verify();
 });
 
 test("#42 冷启动跟随到 B、第一条的响应未到时在 B 执行 /new 跟随到 C：迟到的拒绝归 B，本页留在 C", { timeout: 120_000 }, async t => {
-  const s = await setup(t, { noApiKey: true, fallback: { segments: [{ type: "text", text: "不应回复" }] } }, rejected); if (!s) return;
+  const s = await setup(t, { noApiKey: true, fallback: { segments: [{ type: "text", text: "不应回复" }] } }); if (!s) return;
   const { page, fixture } = s;
+  // 被拒绝的发送在控制台留下 409 的资源加载错误：只放行 pi 拒绝发送的 409，以及 /new 换绑时页面自行发出的查询的 notHosted。
+  const conflicts = allowConflicts(page, [rejectedPrompt, notHostedQuery()]);
   const held = await holdControl(page);
   const { followed: b } = await coldStart(page, fixture, "B 的第一条");
   await until(() => held.arrived);
@@ -219,11 +278,13 @@ test("#42 冷启动跟随到 B、第一条的响应未到时在 B 执行 /new �
   await row(page, b).click();
   await until(async () => (await chatId(page)) === b);
   await restored(page, "B 的第一条");
+  await conflicts.verify();
 });
 
 test("#43 普通错误提示约 8 秒后自动消失，悬停时暂停计时，在标题栏之上占位、不遮住标题栏", { timeout: 120_000 }, async t => {
-  const s = await setup(t, { fallback: { segments: [{ type: "text", text: "好的" }] } }, rejected); if (!s) return;
+  const s = await setup(t, { fallback: { segments: [{ type: "text", text: "好的" }] } }); if (!s) return;
   const { page, fixture } = s;
+  const conflicts = allowConflicts(page, [rejectedPrompt]);
   await newSession(page, fixture);
   await page.route("**/api/sessions/*/control", route => route.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify({ error: "rpcRejected", message: "测试用的拒绝" }) }));
   const reject = async () => { await typeMessage(page, "会被拒绝的消息"); await byId(page, "composer").press("Enter"); await restored(page, "会被拒绝的消息"); };
@@ -254,6 +315,7 @@ test("#43 普通错误提示约 8 秒后自动消失，悬停时暂停计时，�
   await reject(); await toast.waitFor();
   const head2 = await page.locator(".chat-head").boundingBox(); const box2 = await toast.boundingBox();
   assert.ok(box2.y + box2.height <= head2.y, "窗口变窄、标题栏换行后提示仍在标题栏上方");
+  await conflicts.verify();
 });
 
 test("#47 插件的根分组排在项目会话之前，会话很多时不用滚动；插件分组节点仍可折叠", { timeout: 120_000 }, async t => {

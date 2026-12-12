@@ -6,8 +6,8 @@ import { api, newId } from "../lib/api.ts";
 import { blobUrl } from "../lib/blobs.ts";
 import { displayQueued, imageIds, isEmpty, normalize, parseSlash, plainText } from "../lib/draft.ts";
 import { checkImages, uploadImage } from "../lib/images.ts";
-import { beginSubmit, clearNotice, finishSubmit } from "../lib/restored.ts";
-import { closeSession, control, current, editorText, navigation, outcomeUnknown, stillHere, stopRun, switchedTo, type ControlOutcome } from "../lib/session.ts";
+import { beginSubmit, clearNotice, settleSubmit } from "../lib/restored.ts";
+import { closeSession, control, current, editorText, followedFor, navigation, outcomeUnknown, recoverNow, requestLanding, stillHere, stopRun, type ControlOutcome } from "../lib/session.ts";
 import type { ModelState } from "../lib/session-model.ts";
 import { useStore } from "../lib/store.ts";
 import { ask, overlay, toast } from "../lib/ui-state.ts";
@@ -293,17 +293,15 @@ export function Composer({ sessionId, model, commands }: { sessionId: string; mo
 
   /**
    * 提交输入框内容。提交即清空：内容移入该会话的在途提交，输入框和草稿存储立即清空；送达后丢弃在途记录，
-   * 不再改动输入框；失败或结果无法确认时按取回草稿的路径放回原会话，放在期间新写的内容之前。
+   * 不再改动输入框；失败或结果无法确认时按取回草稿的路径放回这次请求的去向会话（服务端记录，冷启动换 id 时是新会话），放在期间新写的内容之前。
    * forced：用户确认送达方式后重新提交。
    */
   async function send(delivery?: "steer" | "follow_up", forced?: "prompt" | "steer" | "follow_up") {
     const el = editor.current; if (!el || busy || blocked) return;
-    // 操作归属：等待期间导航到其他会话后，不再弹确认框或重发到新会话。冷启动时会话 id 改变：服务端在原会话的快照中带回
-    // 引起切换的 requestId，这条消息归切换到的新会话（session.ts 的 switchedTo）。本页因这次发送跟随到新会话时，
+    // 操作归属：等待期间导航到其他会话后，不再弹确认框或重发到新会话。冷启动时会话 id 改变，本页因这次发送跟随到新会话时，
     // 结果仍属于用户正在看的视图（stillHere）：失败时照常提示，草稿放回新会话的输入框。
     const requestId = newId(); const origin = navigation();
-    const owner = () => switchedTo(requestId) ?? sessionId;
-    const moved = () => owner() !== sessionId;
+    const moved = () => followedFor(requestId);
     const stale = () => !stillHere(requestId, origin) || (!moved() && !el.isConnected);
     const nodes = readNodes(el);
     if (isEmpty(nodes)) return;
@@ -315,8 +313,12 @@ export function Composer({ sessionId, model, commands }: { sessionId: string; mo
     el.innerHTML = ""; el.setAttribute("aria-busy", "true"); refresh(false); drafts.flush();
     setBusy(true);
     let result: { end: "sent" | "failed" | "unknown"; conflict?: boolean } = { end: "unknown" };
-    try { result = await submit(nodes, command, stale, moved, owner, requestId, flight.at, delivery, forced); }
-    finally { finishSubmit(localStorage, flight, result.end, owner()); el.removeAttribute("aria-busy"); setBusy(false); }
+    try { result = await submit(nodes, command, stale, moved, requestId, flight.at, delivery, forced); }
+    finally {
+      // 查不到去向时记录留给恢复（session.ts 的 recoverNow），稍后按去向放回。
+      if (await settleSubmit(localStorage, flight, result.end, requestLanding).catch(() => undefined) === undefined) recoverNow();
+      el.removeAttribute("aria-busy"); setBusy(false);
+    }
     if (!result.conflict) return;
     // 用户看到的状态已过期：草稿已放回输入框，按最新状态请用户重新确认，不自动重发。
     const latest = current.get()?.model?.view;
@@ -330,7 +332,7 @@ export function Composer({ sessionId, model, commands }: { sessionId: string; mo
   }
 
   /** 执行一次提交，返回结果：sent、failed（确定没有执行）或 unknown；conflict 表示需要用户重新确认送达方式。 */
-  async function submit(nodes: DraftNode[], command: { name: string; args: string } | null, stale: () => boolean, moved: () => boolean, ownerId: () => string, requestId: string, since: number, delivery?: "steer" | "follow_up", forced?: "prompt" | "steer" | "follow_up"): Promise<{ end: "sent" | "failed" | "unknown"; conflict?: boolean }> {
+  async function submit(nodes: DraftNode[], command: { name: string; args: string } | null, stale: () => boolean, moved: () => boolean, requestId: string, since: number, delivery?: "steer" | "follow_up", forced?: "prompt" | "steer" | "follow_up"): Promise<{ end: "sent" | "failed" | "unknown"; conflict?: boolean }> {
     let viaPrompt = false;
     if (command) {
       const outcome = await slash(command.name, command.args);
@@ -345,7 +347,7 @@ export function Composer({ sessionId, model, commands }: { sessionId: string; mo
     const outcome = await control(type === "prompt" && promptDelivery ? { type, delivery: promptDelivery } : { type }, nodes, undefined, requestId);
     if (outcome.ok) {
       // 发送成功一条消息即视为用户已处理之前取回的归属不明草稿；等待期间新放回的不受影响。
-      if (!command) clearNotice(localStorage, ownerId(), since);
+      if (!command) clearNotice(localStorage, sessionId, since);
       if (!stale() && outcome.result.status === "accepted" && outcome.result.result?.handled) toast("消息已由扩展处理");
       return { end: "sent" };
     }

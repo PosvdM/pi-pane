@@ -91,15 +91,19 @@ export interface PaneSessionView extends SessionSnapshot {
   state?: PaneSessionState;        // 托管后最近一次读取的状态
   projectTrusted?: boolean;        // pane-bridge 报告的实际信任结果
   holds: { source: string; reason: string }[];
-  // 托管进程已切换到另一个会话（与 pane_session_replaced 的 newRef、reason 相同）。切换由控制请求引起时（冷启动的发送、
-  // new_session、fork、clone）带该请求的 requestId，扩展自行切换时省略。浏览器只跟随 requestId 是自己发出的切换，见 architecture.md“会话切换”。
-  replacedBy?: { newRef: SessionRef; reason: string; requestId?: string };
 }
 export interface PaneOpenResult extends PaneSessionView {
   diagnostics?: string[];
   heldBy?: string;                 // 写锁持有者，如 "pi-agora"
   warning?: "recentModification";
 }
+
+/**
+ * GET /api/requests/:requestId 的响应：控制请求的去向（architecture.md“会话切换”）。sessionId 是请求最后落到的会话，
+ * 请求引起会话切换（冷启动的发送、new_session、fork、clone）时是切换到的会话；settled 表示请求已结束，并且不会再引起切换。
+ * 服务端没有这个请求的记录（不是控制请求、没收到、已过期或服务端重启过）时 sessionId 为 null、settled 为 true，浏览器按发起请求的会话处理。
+ */
+export interface PaneRequestLanding { sessionId: string | null; settled: boolean }
 
 /** POST /api/sessions/:id/control 的请求。命令名沿用 development.md 的控制命令表。 */
 export type PaneControlCommand =

@@ -3,8 +3,8 @@
 // 编辑延迟写入，页面隐藏、关闭或刷新、卸载时立即写入。存储与判断都在 restored.ts。
 import { useLayoutEffect, useRef } from "preact/hooks";
 import { prependDrafts } from "../lib/draft.ts";
-import { ADOPT_SETTLE_MS, addNotice, adoptDrafts, attachComposer, batchPrefix, clearNotice, draftPrefix, loadDraft, loadNotice, noticeChanged, noticeKey, recoverFlights, saveDraft, takePending, unsavedSessions, watchOwner } from "../lib/restored.ts";
-import { takeCarries } from "../lib/session.ts";
+import { ADOPT_SETTLE_MS, addNotice, adoptDrafts, attachComposer, batchPrefix, clearNotice, draftPrefix, loadDraft, loadNotice, noticeChanged, noticeKey, saveDraft, takePending, unsavedSessions, watchOwner } from "../lib/restored.ts";
+import { recoverNow } from "../lib/session.ts";
 import { useStore } from "../lib/store.ts";
 import { ownTab, TAB_ID } from "../lib/tab.ts";
 import { toast } from "../lib/ui-state.ts";
@@ -51,9 +51,7 @@ export function useComposerDrafts(sessionId: string, surface: DraftSurface): Com
   // 切换会话时恢复该会话保存的草稿，再放回停止、关闭或提交失败时取回、尚未放回的草稿；离开时先写入尚未保存的编辑。
   // 用 layout effect 在浏览器绘制和用户输入之前完成恢复，避免覆盖挂载后立即输入的内容。
   useLayoutEffect(() => {
-    let alive = true; let timer: ReturnType<typeof setTimeout> | undefined;
-    // 冷启动的发送使会话换了 id、本页跟随到这里：先并入原 id 下的在途提交、本页的草稿、待放回记录和提示（session.ts 的 takeCarries）。
-    takeCarries(sessionId);
+    let alive = true;
     show(loadDraft(localStorage, sessionId, ownTab()));
     const detach = attachComposer(sessionId, {
       // 取回的草稿放在现有草稿之前，并立即保存，之后才删除待放回记录。
@@ -70,10 +68,6 @@ export function useComposerDrafts(sessionId: string, surface: DraftSurface): Com
     const take = () => {
       const run = () => { takePending(localStorage, sessionId); };
       if (navigator.locks) void navigator.locks.request(batchPrefix(sessionId), run); else run();
-    };
-    // 已无页面等待结果的在途提交（提交后刷新或关闭了页面）按结果无法确认放回。
-    const recover = () => {
-      void recoverFlights(localStorage, sessionId).then((wait) => { if (alive && wait !== null) timer = setTimeout(recover, wait + 50); });
     };
     // 收养本会话中已关闭标签页的草稿：放在本页现有内容之前，先写入本页的键，之后才删除原键。
     // 仍开着的标签页在它的锁上排队等待（watchOwner），它关闭后稍等再收养一次，前台页关闭、本页接替时也能及时收养。
@@ -95,7 +89,8 @@ export function useComposerDrafts(sessionId: string, surface: DraftSurface): Com
         return saveDraft(localStorage, sessionId, ownTab(), merged);
       }).then((held) => { if (alive) held.forEach(watch); });
     };
-    take(); recover(); adopt();
+    // 已无页面等待结果的在途提交（提交后刷新或关闭了页面）按去向放回，去向是这个会话时放进刚挂载的输入框（session.ts 的 recoverNow）。
+    take(); recoverNow(); adopt();
     const onVisible = () => { if (document.visibilityState === "visible") adopt(); else flush(); };
     document.addEventListener("visibilitychange", onVisible);
     // 刷新、关闭或离开页面不触发卸载：立即写入防抖期间的编辑。
@@ -110,7 +105,7 @@ export function useComposerDrafts(sessionId: string, surface: DraftSurface): Com
     };
     addEventListener("storage", onStorage);
     return () => {
-      alive = false; clearTimeout(timer); stop.abort(); settles.forEach(clearTimeout);
+      alive = false; stop.abort(); settles.forEach(clearTimeout);
       removeEventListener("storage", onStorage); removeEventListener("pagehide", flush); document.removeEventListener("visibilitychange", onVisible);
       detach(); flush();
     };

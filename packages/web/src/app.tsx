@@ -1,7 +1,7 @@
 // 应用外壳：主界面（侧栏 + 会话视图 + 弹窗）。
 import { useEffect } from "preact/hooks";
 import { installEventHandlers } from "./lib/events.ts";
-import { current, detach, lastSessionId, open } from "./lib/session.ts";
+import { current, detach, lastSessionId, open, recoverNow } from "./lib/session.ts";
 import { useStore } from "./lib/store.ts";
 import { link, start, stop } from "./lib/ws.ts";
 import { installTab, tabReady } from "./lib/tab.ts";
@@ -45,6 +45,8 @@ function Main() {
     start();
     const last = lastSessionId();
     if (last && !current.get()) void open(last);
+    // 取回已关闭或已刷新的页面留下的在途提交，按服务端记录的去向放回（例如冷启动换 id 前关闭了发送页，消息放进新会话，新会话因此列在侧栏）。
+    recoverNow();
     return () => { detach(); stop(); };
   }, []);
   return (

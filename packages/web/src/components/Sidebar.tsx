@@ -49,7 +49,7 @@ export function nodeActions(node: TreeNode) {
 
 interface Ctx {
   activeId: string | null;
-  /** 在本浏览器中有草稿、待放回记录、在途提交或提示的会话 id（restored.ts 的 localSessions）。 */
+  /** 在本浏览器中有草稿、待放回记录或提示的会话 id（restored.ts 的 localSessions）。 */
   local: ReadonlySet<string>;
   pending: Map<string, number>;
   allTrees: Map<string, SourceTree>;
@@ -103,7 +103,7 @@ function NodeRow({ node, depth, ctx, ancestors = new Set() }: { node: TreeNode; 
 
 /**
  * 主会话只显示已写入存储、已有消息、当前打开的，或在本浏览器中有草稿或取回记录的；尚未写入、也没有这些记录的空会话不占位置。
- * 例如冷启动的第一条消息被拒绝后用户切到了别的会话：新会话还没有存档，消息放在它的输入框或待放回记录中，用户从侧栏回到它。
+ * 例如冷启动的第一条消息被拒绝后用户切到了别的会话或关闭了页面：新会话还没有存档，消息按服务端记录的去向放进它的待放回记录，用户从侧栏回到它。
  */
 function visibleMain(node: TreeNode, ctx: Ctx): boolean {
   const info = (node as TreeNode & { paneSession?: PaneSessionNodeInfo }).paneSession;

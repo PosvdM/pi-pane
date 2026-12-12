@@ -3,7 +3,7 @@
 // 未挂载时每批存成一条独立的待放回记录，输入框挂载时取走。
 // localStorage 写入失败（如超出配额）时记录暂存在内存，只保留到页面关闭前，由输入框显示错误提示。
 // 纯逻辑，Storage 和 Web Locks 由调用方传入，可在 Node.js 中测试。
-import { isEmpty, normalize, prependDrafts } from "./draft.ts";
+import { isEmpty, normalize } from "./draft.ts";
 import { Store } from "./store.ts";
 import { TAB_ID, tabLock } from "./tab.ts";
 import type { DraftNode } from "./types.ts";
@@ -16,10 +16,15 @@ interface Batch { at: number; drafts: RestoredDraft[] }
 /** 归属不明草稿的提示：放回时的条数与最近一次放回的时间。 */
 export interface Notice { count: number; at: number }
 /**
- * 在途提交：提交时从输入框移出的内容。lock 是提交期间持有的 Web Lock 名称（登记时的键），记录随冷启动换 id 迁到新会话时不变；
- * requestId 是这次提交的控制请求，用来把记录对应到它引起的会话切换（carrySession）。
+ * 在途提交：提交时从输入框移出的内容。key 同时是提交期间持有的 Web Lock 名称。记录写入后不移动、不复制，放回时由一个页面在这把锁内完成。
+ * requestId：主会话输入框发出的控制请求。请求可能使会话切换（冷启动换 id），这时内容放回服务端记录的去向（Landing）。
  */
-export interface Flight { sessionId: string; key: string; lock: string; nodes: DraftNode[]; at: number; requestId?: string }
+export interface Flight { sessionId: string; key: string; nodes: DraftNode[]; at: number; requestId?: string }
+/**
+ * 查询控制请求的去向（session.ts 的 requestLanding，GET /api/requests/:requestId）：返回请求最后落到的会话；服务端没有这个请求的记录时为 null，
+ * 按发起提交的会话处理。网络错误或请求仍可能切换会话时抛错，稍后再查。
+ */
+export type Landing = (requestId: string) => Promise<string | null>;
 type Locks = Pick<LockManager, "request">;
 
 /**
@@ -37,12 +42,15 @@ export const pluginDraftScope = (source: string, nodeId: string) => `plugin\u000
 export const noticeKey = (sessionId: string) => `pi-pane.notice.${sessionId}`;
 export const batchPrefix = (sessionId: string) => `pi-pane.restored.${encodeId(sessionId)}.`;
 export const flightPrefix = (sessionId: string) => `pi-pane.inflight.${encodeId(sessionId)}.`;
+const FLIGHT_ROOT = "pi-pane.inflight.";
 
 /** 在途提交的页面已关闭、但锁可能尚未登记的保护期，以及没有 Web Locks 时判定为遗留记录的时长（大于发送的网络重试上限）。 */
 export const FLIGHT_GRACE_MS = 2_000;
 export const FLIGHT_STALE_MS = 130_000;
 /** 在途记录的锁被其他页面持有时的重查间隔：提交的页面仍在等待结果，或刷新时旧页面尚未释放锁。 */
 export const FLIGHT_HELD_RECHECK_MS = 1_000;
+/** 去向查不到（网络错误或请求仍可能切换会话）时重查的间隔：从 FLIGHT_HELD_RECHECK_MS 起每次加倍，最长为这个值。 */
+export const LANDING_RETRY_MAX_MS = 30_000;
 
 /** 未能写入 localStorage 的记录：键 → 所属会话与值。读取时优先于 localStorage。 */
 const memory = new Map<string, { sessionId: string; value: string }>();
@@ -258,71 +266,22 @@ export function attachComposer(sessionId: string, composer: ComposerHandle): () 
   return () => { if (composers.get(sessionId) === composer) composers.delete(sessionId); };
 }
 
-/** 会话 id 是否有输入框挂载在本标签页。 */
-export function composerMounted(sessionId: string): boolean { return composers.has(sessionId); }
-
-/** 本页面正在等待结果的在途提交：锁名 → 释放 Web Lock 的回调和在途提交（迁到新会话时更新其中的会话和键）。 */
-const live = new Map<string, { release: () => void; flight: Flight }>();
-
-/** 会话 id 下是否有 requestId 为该值的在途提交记录。 */
-export function hasFlight(storage: Storage, sessionId: string, requestId: string): boolean {
-  return keys(storage, flightPrefix(sessionId)).some((key) => parse(storage, key)?.requestId === requestId);
-}
-
-/**
- * 冷启动换 id 的接续（architecture.md“会话切换”）：新会话的第一条消息启动 pi 后，pi 用自己的会话 id 取代 pi-pane 临时分配的 id。
- * 原 id 的会话没有保存，所以把这次发送的在途提交（按 requestId）、本标签页在原 id 下的草稿（放在新会话草稿之前）、
- * 原 id 的待放回记录和归属不明的提示并入新会话。每项先写入新会话，写入成功后才删除原记录；重复调用时已并入的不再处理。
- * 调用方保证原 id 的输入框此时没有挂载在本标签页（否则它卸载时会把草稿写回原 id）。
- * 在途提交迁移后锁名不变：本页仍在等待时由 finishSubmit 结束，页面关闭或刷新后由新会话的 recoverFlights 取回。
- * 待放回记录在原 id 的批次锁（与输入框取走待放回记录时相同）内迁移，不会与其他标签页同时取走同一批；新会话的输入框已挂载时直接放进去。
- */
-export async function carrySession(storage: Storage, from: string, to: string, requestId: string, tabId: string, locks: Locks | null = defaultLocks()): Promise<void> {
-  if (!from || from === to) return;
-  const source = flightPrefix(from); const target = flightPrefix(to);
-  for (const key of keys(storage, source)) {
-    const record = parse(storage, key);
-    if (!record || record.requestId !== requestId) continue;
-    const lock = typeof record.lock === "string" ? record.lock : key;
-    const moved = target + key.slice(source.length);
-    if (!persist(storage, to, moved, JSON.stringify({ ...record, lock }))) continue;
-    persist(storage, from, key, null);
-    const entry = live.get(lock);
-    if (entry) { entry.flight.sessionId = to; entry.flight.key = moved; }
-  }
-  const old = loadDraft(storage, from, tabId);
-  if (!isEmpty(old)) {
-    const composer = composers.get(to);
-    if (composer) { composer.deliver([{ nodes: old, uncertain: false }], null); saveDraft(storage, from, tabId, []); }
-    else if (saveDraft(storage, to, tabId, prependDrafts([old], loadDraft(storage, to, tabId)))) saveDraft(storage, from, tabId, []);
-  }
-  const notice = loadNotice(storage, from);
-  if (notice) { addNotice(storage, to, notice.count); clearNotice(storage, from); }
-  const batches = () => {
-    const found: { key: string; batch: any }[] = [];
-    for (const key of keys(storage, batchPrefix(from))) found.push({ key, batch: parse(storage, key) });
-    found.sort((a, b) => (Number(a.batch?.at) || 0) - (Number(b.batch?.at) || 0));
-    for (const { key, batch } of found) {
-      const drafts = Array.isArray(batch?.drafts) ? batch.drafts.filter((d: any) => Array.isArray(d?.nodes)).map((d: any) => ({ nodes: normalize(d.nodes), uncertain: d.uncertain === true })) : [];
-      deliverRestored(storage, to, drafts, "取回的消息已放回输入框");
-      persist(storage, from, key, null);
-    }
-  };
-  if (locks) await locks.request(batchPrefix(from), batches); else batches();
-}
+/** 本页面正在等待结果的在途提交：键 → 释放 Web Lock 的回调。 */
+const live = new Map<string, () => void>();
 
 /** 解码键中的会话 id（encodeId 的逆运算）。 */
 const decodeId = (value: string) => value.replace(/%([0-9a-f]{4})/g, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)));
 /**
- * 在本浏览器中有草稿（任一标签页）、待放回记录、在途提交或归属不明提示的会话 id。侧栏据此列出还没写入存档、但有这些记录的会话，
- * 例如冷启动的第一条消息被拒绝后用户切到了别的会话，消息放在新会话中，用户能从侧栏回到它。
+ * 在本浏览器中有草稿（任一标签页）、待放回记录或归属不明提示的会话 id。侧栏据此列出还没写入存档、但有这些记录的会话，
+ * 例如冷启动的第一条消息被拒绝后用户切到了别的会话，消息放进新会话的待放回记录，用户能从侧栏回到它。
+ * 在途提交不算：它记在发起提交的会话名下，结束或取回时放进去向会话。
  */
 export function localSessions(storage: Storage): Set<string> {
   const found = new Set<string>();
   const all = new Set(memory.keys());
   for (let i = 0; i < storage.length; i++) { const key = storage.key(i); if (key) all.add(key); }
   for (const key of all) {
-    const match = /^pi-pane\.(?:tabdraft|restored|inflight)\.([^.]+)\./.exec(key);
+    const match = /^pi-pane\.(?:tabdraft|restored)\.([^.]+)\./.exec(key);
     if (match) found.add(decodeId(match[1]!));
     else if (key.startsWith("pi-pane.notice.")) found.add(key.slice("pi-pane.notice.".length));
   }
@@ -334,60 +293,100 @@ const defaultLocks = (): Locks | null => (globalThis as { navigator?: { locks?: 
 
 /**
  * 提交前登记在途提交：内容存入 localStorage，并在提交期间持有以该键命名的 Web Lock，
- * 页面关闭时锁随之释放，其他页面据此判断记录已无人等待。调用方随后清空输入框，结束时必须调用 finishSubmit。
+ * 页面关闭时锁随之释放，其他页面据此判断记录已无人等待。调用方随后清空输入框，结束时必须调用 finishSubmit 或 settleSubmit。
  */
 export function beginSubmit(storage: Storage, sessionId: string, nodes: DraftNode[], locks: Locks | null = defaultLocks(), requestId?: string): Flight {
   const prefix = flightPrefix(sessionId);
-  const at = nextAt(storage, prefix); const key = prefix + suffix(at);
-  const flight: Flight = { sessionId, key, lock: key, nodes: normalize(nodes), at, ...(requestId ? { requestId } : {}) };
+  const at = nextAt(storage, prefix);
+  const flight: Flight = { sessionId, key: prefix + suffix(at), nodes: normalize(nodes), at, ...(requestId ? { requestId } : {}) };
   persist(storage, sessionId, flight.key, JSON.stringify({ at, nodes: flight.nodes, ...(requestId ? { requestId } : {}) }));
   let release = () => {};
   const held = new Promise<void>((resolve) => { release = resolve; });
-  live.set(flight.lock, { release, flight });
-  void locks?.request(flight.lock, () => held);
+  live.set(flight.key, release);
+  void locks?.request(flight.key, () => held);
   return flight;
 }
 
 /**
- * 结束在途提交。sent：已送达，丢弃记录；failed：确定没有执行，原样放回该会话；
- * unknown：结果无法确认，放回并标记归属不明。放回不覆盖输入框中的现有内容，之后才删除记录。
- * owner：放回的会话，默认是记录所在的会话；冷启动换 id 时为这次发送切换到的新会话（session.ts 的 switchedTo）。
+ * 结束在途提交。sent：已送达，丢弃记录；failed：确定没有执行，原样放回；unknown：结果无法确认，放回并标记归属不明。
+ * 放回不覆盖输入框中的现有内容，之后才删除记录。owner：放回的会话，默认是发起提交的会话。
  */
 export function finishSubmit(storage: Storage, flight: Flight, end: "sent" | "failed" | "unknown", owner = flight.sessionId): void {
   if (end !== "sent") deliverRestored(storage, owner, [{ nodes: flight.nodes, uncertain: end === "unknown" }], end === "unknown" ? "结果无法确认的消息已放回输入框" : null);
   persist(storage, flight.sessionId, flight.key, null);
-  live.get(flight.lock)?.release();
-  live.delete(flight.lock);
+  live.get(flight.key)?.();
+  live.delete(flight.key);
 }
 
 /**
- * 取回已无页面等待结果的在途提交（例如提交后刷新或关闭了页面），按结果无法确认放回该会话。
- * 有 Web Locks 时以锁是否仍被持有判断：锁被持有时不取走，稍后重查，锁释放后记录仍在才取回；没有 Web Locks 时只取超过 FLIGHT_STALE_MS 的记录。
- * 返回还需多少毫秒后再检查（有尚在保护期内或锁被持有的记录时），没有则为 null。
+ * 结束带 requestId 的在途提交（主会话输入框）。没送达时先查去向，放回去向会话（输入框挂载在本页时直接放入，否则存为待放回记录），
+ * 再删除记录、释放锁；整个过程本页一直持有记录的锁。查不到去向时把结果（end）写进记录、释放锁，由 recoverFlights 稍后按去向放回。
+ * 返回放回的会话；送达时为 null，交给恢复时为 undefined。
  */
-export async function recoverFlights(storage: Storage, sessionId: string, locks: Locks | null = defaultLocks(), now = Date.now()): Promise<number | null> {
+export async function settleSubmit(storage: Storage, flight: Flight, end: "sent" | "failed" | "unknown", landing: Landing): Promise<string | null | undefined> {
+  if (end === "sent") { finishSubmit(storage, flight, end); return null; }
+  if (!flight.requestId) { finishSubmit(storage, flight, end); return flight.sessionId; }
+  let owner: string;
+  try { owner = (await landing(flight.requestId)) ?? flight.sessionId; }
+  catch {
+    persist(storage, flight.sessionId, flight.key, JSON.stringify({ at: flight.at, nodes: flight.nodes, requestId: flight.requestId, end }));
+    live.get(flight.key)?.();
+    live.delete(flight.key);
+    return undefined;
+  }
+  finishSubmit(storage, flight, end, owner);
+  return owner;
+}
+
+/** 恢复时去向查不到的记录：键 → 下次查询的时间和当前间隔。 */
+const retries = new Map<string, { next: number; delay: number }>();
+
+/**
+ * 取回已无页面等待结果的在途提交（例如提交后刷新或关闭了页面、发送页查不到去向），扫描全部会话的在途记录。
+ * 有 Web Locks 时以锁是否仍被持有判断：锁被持有时不取走，稍后重查，锁释放后记录仍在才取回；没有 Web Locks 时只取超过 FLIGHT_STALE_MS 的记录。
+ * 取得锁后重读记录：有 requestId 的按 landing 查到的去向放回（服务端没有记录时放回发起提交的会话，查不到时按 LANDING_RETRY_MAX_MS 退避重查），
+ * 没有 requestId 的（插件会话的提交、旧版记录）放回发起提交的会话。记录里写明 end 为 failed 的按确定失败放回，其余按结果无法确认放回。
+ * 返回还需多少毫秒后再检查（有尚在保护期内、锁被持有或去向未定的记录时），没有则为 null。
+ */
+export async function recoverFlights(storage: Storage, landing: Landing, locks: Locks | null = defaultLocks(), now = Date.now()): Promise<number | null> {
   let recheck: number | null = null;
-  for (const key of keys(storage, flightPrefix(sessionId))) {
+  const later = (ms: number) => { recheck = Math.min(recheck ?? ms, ms); };
+  for (const key of keys(storage, FLIGHT_ROOT)) {
+    if (live.has(key)) continue;
+    const match = /^pi-pane\.inflight\.([^.]+)\./.exec(key);
+    const sessionId = match ? decodeId(match[1]!) : "";
     const record = parse(storage, key);
-    if (!record || !Array.isArray(record.nodes)) { persist(storage, sessionId, key, null); continue; }
-    // 迁到新会话的记录沿用登记时的锁名（carrySession）。
-    const lock = typeof record.lock === "string" ? record.lock : key;
-    if (live.has(lock)) continue;
-    const age = now - (Number(record.at) || 0);
-    const wait = (locks ? FLIGHT_GRACE_MS : FLIGHT_STALE_MS) - age;
-    if (wait > 0) { recheck = Math.min(recheck ?? wait, wait); continue; }
+    if (!match || !record || !Array.isArray(record.nodes)) { persist(storage, sessionId, key, null); continue; }
+    const retry = retries.get(key);
+    if (retry && retry.next > now) { later(retry.next - now); continue; }
+    // 发送页写明结果后释放的记录不需要保护期。
+    const wait = record.end ? 0 : (locks ? FLIGHT_GRACE_MS : FLIGHT_STALE_MS) - (now - (Number(record.at) || 0));
+    if (wait > 0) { later(wait); continue; }
     // 持有该记录的锁时取回。提交的页面仍在等待、另一页面正在取回、或刷新时旧页面尚未释放锁时拿不到锁，稍后重查。
-    const recover = () => {
+    const recover = async () => {
       // 等待锁期间记录可能已被结束或被其他页面取走。
-      if (live.has(lock) || read(storage, key) === null) return;
-      deliverRestored(storage, sessionId, [{ nodes: normalize(record.nodes), uncertain: true }], "结果无法确认的消息已放回输入框");
+      const value = parse(storage, key);
+      if (live.has(key) || !value || !Array.isArray(value.nodes)) return;
+      let owner = sessionId;
+      if (typeof value.requestId === "string") {
+        try { owner = (await landing(value.requestId)) ?? sessionId; }
+        catch {
+          const delay = Math.min(LANDING_RETRY_MAX_MS, (retry?.delay ?? FLIGHT_HELD_RECHECK_MS / 2) * 2);
+          retries.set(key, { next: now + delay, delay }); later(delay);
+          return;
+        }
+        if (read(storage, key) === null) return;
+      }
+      retries.delete(key);
+      const failed = value.end === "failed";
+      deliverRestored(storage, owner, [{ nodes: normalize(value.nodes), uncertain: !failed }], failed ? null : "结果无法确认的消息已放回输入框");
       persist(storage, sessionId, key, null);
     };
-    if (locks) await locks.request(lock, { ifAvailable: true }, (held) => {
-      if (held) recover();
-      else if (read(storage, key) !== null) recheck = Math.min(recheck ?? FLIGHT_HELD_RECHECK_MS, FLIGHT_HELD_RECHECK_MS);
+    if (locks) await locks.request(key, { ifAvailable: true }, async (held) => {
+      if (held) await recover();
+      else if (read(storage, key) !== null) later(FLIGHT_HELD_RECHECK_MS);
     });
-    else recover();
+    else await recover();
   }
   return recheck;
 }
