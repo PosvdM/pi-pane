@@ -1,19 +1,20 @@
 // 插件交给浏览器的弹窗与提示：表单、横幅、通知、结果未知的动作（plugin-api.md“表单”“横幅”“通知”“动作”）。
 import { useRef, useState } from "preact/hooks";
 import { openFromResult, openNodeById } from "../lib/navigate.ts";
-import { sortBanners, visibleBanners } from "../lib/plugin-state.ts";
+import { manualClose, NOTIFY_MS, sortBanners, visibleBanners } from "../lib/plugin-state.ts";
 import {
-  banners, dismissNotification, formBusy, notifications, openForm, pendingOps, queryForm, queryOp, runAction, settleOp, submitForm, type FormBusy,
+  banners, dismissNotification, formBusy, openForm, queryForm, queryOp, runAction, settleOp, submitForm, type FormBusy, type PendingOp,
 } from "../lib/plugin-ui.ts";
 import { actionSpec, pluginName, plugins } from "../lib/plugins.ts";
 import { useStore } from "../lib/store.ts";
-import { toastKeys } from "../lib/ui-state.ts";
-import type { BannerState, FieldGroupValue, FieldValue, FormAnswers, FormField, FormQuestion, FormSpec } from "../lib/types.ts";
+import type { BannerState, PaneNotification, FieldGroupValue, FieldValue, FormAnswers, FormField, FormQuestion, FormSpec } from "../lib/types.ts";
+import { useAutoDismiss, useModalLayer } from "./Dialogs.tsx";
 import { Markdown } from "./Message.tsx";
 import { expiresIn, nodeTitle, when } from "./Sidebar.tsx";
 
 /** 与 Modal 相同的结构；标题栏右侧放调用方给的按钮（如“稍后处理”）。 */
 function Shell({ title, aside, children, testid }: { title: any; aside?: any; children: any; testid: string }) {
+  useModalLayer();
   return (
     <div class="modal-back">
       <div class="modal wide" role="dialog" data-testid={testid}>
@@ -266,42 +267,45 @@ export function BannerStack() {
   );
 }
 
-/** 通知与结果未知的动作，与普通提示同在浮动的提示列中（app.tsx 的 ToastColumn）。order 给出每条到达的序号，序号大的排在上面。 */
-export function PluginToasts({ order }: { order: (key: string) => number }) {
-  const list = useStore(notifications);
-  const actions = useStore(pendingOps);
+/** 结果未知的动作，显示在提示列中（app.tsx 的 ToastColumn），留到查询有结果或用户关闭。 */
+export function ActionToast({ op: a }: { op: PendingOp }) {
   useStore(plugins);
-  if (!list.length && !actions.length) return null;
   return (
-    <div class="toasts plugin-toasts">
-      {actions.map((a) => (
-        <div key={a.key} class={"toast " + (a.state === "unknown" ? "warning" : "info")} data-testid="action-pending" style={{ order: -order(toastKeys.action(a.key)) }}>
-          <div class="toast-main">
-            <div class="toast-title">{a.message}</div>
-            <div class="toast-actions">
-              <button class="btn small-btn" data-testid="action-query" onClick={() => void queryOp(a)}>查询结果</button>
-              <span class="muted small">{pluginName(a.source)}</span>
-            </div>
-          </div>
-          <button class="icon-btn" aria-label="关闭" onClick={() => settleOp(a.key)}>✕</button>
+    <div class={"toast " + (a.state === "unknown" ? "warning" : "info")} data-testid="action-pending">
+      <div class="toast-main">
+        <div class="toast-title">{a.message}</div>
+        <div class="toast-actions">
+          <button class="btn small-btn" data-testid="action-query" onClick={() => void queryOp(a)}>查询结果</button>
+          <span class="muted small">{pluginName(a.source)}</span>
         </div>
-      ))}
-      {list.map((n) => (
-        <div key={n.source + n.id} class={"toast " + n.level} data-testid="notification" style={{ order: -order(toastKeys.notification(n.source, n.id)) }}>
-          <div class="toast-main">
-            <div class="toast-title">{n.title}</div>
-            {n.body && <Markdown text={n.body} />}
-            <div class="toast-actions">
-              {n.nodeId && <button class="btn small-btn" onClick={() => { dismissNotification(n.source, n.id); openNodeById(n.nodeId!); }}>打开</button>}
-              {n.actions?.map((id) => actionSpec(n.source, id)).filter(Boolean).map((spec) => (
-                <button key={spec!.id} class={"btn small-btn" + (spec!.danger ? " danger" : "")} onClick={() => void runAction(n.source, spec!.id, n.nodeId ? { type: "node", nodeId: n.nodeId } : { type: "global" }, openFromResult())}>{spec!.title}</button>
-              ))}
-              <span class="muted small">{pluginName(n.source)}</span>
-            </div>
-          </div>
-          <button class="icon-btn" aria-label="关闭" onClick={() => dismissNotification(n.source, n.id)}>✕</button>
+      </div>
+      <button class="icon-btn" aria-label="关闭" onClick={() => settleOp(a.key)}>✕</button>
+    </div>
+  );
+}
+
+/**
+ * 插件通知，显示在提示列中（app.tsx 的 ToastColumn）。info 和 warning 按 NOTIFY_MS 自动消失，计时规则与普通提示相同（useAutoDismiss）；
+ * error 和 sticky 的通知只能手动关闭（plugin-api.md“通知”）。
+ */
+export function NotificationToast({ notification: n }: { notification: PaneNotification }) {
+  useStore(plugins);
+  const dismiss = () => dismissNotification(n.source, n.id);
+  const timer = useAutoDismiss(manualClose(n) ? null : NOTIFY_MS[n.level as "info" | "warning"], dismiss);
+  return (
+    <div class={"toast " + n.level} data-testid="notification" {...timer}>
+      <div class="toast-main">
+        <div class="toast-title">{n.title}</div>
+        {n.body && <Markdown text={n.body} />}
+        <div class="toast-actions">
+          {n.nodeId && <button class="btn small-btn" onClick={() => { dismiss(); openNodeById(n.nodeId!); }}>打开</button>}
+          {n.actions?.map((id) => actionSpec(n.source, id)).filter(Boolean).map((spec) => (
+            <button key={spec!.id} class={"btn small-btn" + (spec!.danger ? " danger" : "")} onClick={() => void runAction(n.source, spec!.id, n.nodeId ? { type: "node", nodeId: n.nodeId } : { type: "global" }, openFromResult())}>{spec!.title}</button>
+          ))}
+          <span class="muted small">{pluginName(n.source)}</span>
         </div>
-      ))}
+      </div>
+      <button class="icon-btn" aria-label="关闭" onClick={dismiss}>✕</button>
     </div>
   );
 }

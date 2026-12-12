@@ -4,10 +4,11 @@ import { api, ApiError, newId } from "../lib/api.ts";
 import { current } from "../lib/session.ts";
 import { useStore } from "../lib/store.ts";
 import { trustChanged } from "../lib/events.ts";
-import { choice, dismissToast, extensionUi, pausableTimer, toast, TOAST_MS, toastKeys, toasts, trustRequests, type DialogRequest, type Toast } from "../lib/ui-state.ts";
+import { choice, dismissToast, extensionUi, pausableTimer, modalCount, toast, TOAST_MS, trustRequests, type DialogRequest, type Toast } from "../lib/ui-state.ts";
 import type { PaneUiAnswerResult } from "../lib/types.ts";
 
 export function Modal({ title, children, onClose, testid, wide }: { title: string; children: any; onClose?: () => void; testid?: string; wide?: boolean }) {
+  useModalLayer();
   useEffect(() => {
     if (!onClose) return;
     const key = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
@@ -169,30 +170,55 @@ export function ChoiceView() {
   );
 }
 
-/** 一条提示：普通提示按 TOAST_MS 自动消失，鼠标停在提示上时暂停计时，移开后按剩余时间继续；sticky 的提示只能手动关闭。 */
-function ToastItem({ item, order }: { item: Toast; order: number }) {
-  const timer = useRef<ReturnType<typeof pausableTimer> | null>(null);
+/**
+ * 提示的自动消失（普通提示和 info、warning 级的插件通知共用）。ms 为 null 时不自动消失。计时只在提示显示出来、鼠标不在提示上时进行：
+ * - 显示出来：提示在视口和提示列的可见范围内露出至少 40px（不足 40px 高的提示整条露出），并且没有被别的元素盖住
+ *   （IntersectionObserver 的 trackVisibility，如弹窗遮罩、输入框的补全列表、窄窗口的侧栏）。提示列太矮、被滚到可见区外或被盖住时暂停，
+ *   提示不会在用户看不到的时候消失；
+ * - 鼠标停在提示上时暂停，移开后按剩余时间继续；提示出现时鼠标已在它的位置上也算停在上面。
+ * 返回值展开到提示的根元素上。
+ */
+export function useAutoDismiss(ms: number | null, done: () => void) {
+  const ref = useRef<HTMLDivElement>(null);
+  const state = useRef({ hovered: false, shown: false, timer: null as ReturnType<typeof pausableTimer> | null });
+  const update = () => {
+    const s = state.current;
+    if (!s.timer) return;
+    if (s.shown && !s.hovered) s.timer.resume(); else s.timer.pause();
+  };
   useEffect(() => {
-    if (item.sticky) return;
-    const countdown = pausableTimer(TOAST_MS[item.level], () => dismissToast(item.id));
-    timer.current = countdown; countdown.resume();
-    return () => countdown.cancel();
-  }, [item.id]);
-  return (
-    <div class={"toast " + item.level} data-testid="toast" data-sticky={item.sticky ? "true" : undefined} style={{ order: -order }}
-      onMouseEnter={() => timer.current?.pause()} onMouseLeave={() => timer.current?.resume()}>
-      <span class="plain-text">{item.text}</span>
-      <button class="icon-btn" aria-label="关闭" onClick={() => dismissToast(item.id)}>✕</button>
-    </div>
-  );
+    const el = ref.current;
+    if (ms === null || !el) return;
+    const s = state.current;
+    s.timer = pausableTimer(ms, done);
+    s.hovered = s.hovered || el.matches(":hover");
+    const observer = new IntersectionObserver(([entry]) => {
+      const visible = (entry as IntersectionObserverEntry & { isVisible?: boolean }).isVisible ?? true;
+      s.shown = entry.isIntersecting && visible && entry.intersectionRect.height >= Math.min(entry.boundingClientRect.height, 40) - 1;
+      update();
+    }, { threshold: Array.from({ length: 21 }, (_, i) => i / 20), trackVisibility: true, delay: 100 } as IntersectionObserverInit);
+    observer.observe(el);
+    return () => { observer.disconnect(); s.timer?.cancel(); s.timer = null; };
+  }, []);
+  return {
+    ref,
+    onMouseEnter: () => { state.current.hovered = true; update(); },
+    onMouseLeave: () => { state.current.hovered = false; update(); },
+  };
 }
 
-/** 普通提示。order 给出每条提示到达的序号（app.tsx 的 ToastColumn），序号大的排在上面。 */
-export function Toasts({ order }: { order: (key: string) => number }) {
-  const list = useStore(toasts);
+/** 弹窗挂载期间计入 modalCount（Modal 和 PluginDialogs.tsx 的 Shell 调用），提示列据此设为 inert。 */
+export function useModalLayer() {
+  useEffect(() => { modalCount.set((n) => n + 1); return () => modalCount.set((n) => n - 1); }, []);
+}
+
+/** 一条普通提示：按 TOAST_MS 自动消失（计时规则见 useAutoDismiss）；sticky 的提示只能手动关闭。 */
+export function ToastItem({ item }: { item: Toast }) {
+  const timer = useAutoDismiss(item.sticky ? null : TOAST_MS[item.level], () => dismissToast(item.id));
   return (
-    <div class="toasts">
-      {list.map((t) => <ToastItem key={t.id} item={t} order={order(toastKeys.toast(t.id))} />)}
+    <div class={"toast " + item.level} data-testid="toast" data-sticky={item.sticky ? "true" : undefined} {...timer}>
+      <span class="plain-text">{item.text}</span>
+      <button class="icon-btn" aria-label="关闭" onClick={() => dismissToast(item.id)}>✕</button>
     </div>
   );
 }

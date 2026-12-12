@@ -240,6 +240,8 @@ test("没有确定送达就放回原文：处理中、首发断网后放回一�
   await node(page, "uitest:session:h").click();
   await exact("当前的消息").waitFor();
   await until(() => plugin().listening("h") === 1);
+  // 提示浮在消息区之上，可能盖住消息区顶部的“加载更早的消息”：先关掉前面步骤留下的提示（含需手动关闭的）。
+  await clearToasts();
   await older().click();
   await exact("更早的消息").waitFor();
   assert.equal(hSnapshots.length, 1);

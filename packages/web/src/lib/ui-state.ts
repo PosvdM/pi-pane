@@ -5,7 +5,7 @@ import type { PaneTrustRequest, PaneUiRequest } from "./types.ts";
 /** sticky：需要用户处理的提示，不自动消失，只能手动关闭。 */
 export interface Toast { id: string; level: "info" | "warning" | "error"; text: string; sticky?: boolean }
 export const toasts = new Store<Toast[]>([]);
-/** 普通提示的停留时间：info 5 秒，warning 和 error 8 秒。计时在提示显示后开始，鼠标停在提示上时暂停（Dialogs.tsx 的 Toasts）。 */
+/** 普通提示的停留时间：info 5 秒，warning 和 error 8 秒。只在提示显示出来、鼠标不在提示上时计时（Dialogs.tsx 的 useAutoDismiss）。 */
 export const TOAST_MS: Record<Toast["level"], number> = { info: 5000, warning: 8000, error: 8000 };
 /** 同时显示的普通提示最多 5 条，超出时移除最早的；sticky 的提示不计入、也不会被挤掉。 */
 export const TOAST_LIMIT = 5;
@@ -18,6 +18,9 @@ export function toast(text: string, level: Toast["level"] = "info", sticky = fal
   toasts.set((list) => addToastTo(list, { id: crypto.randomUUID(), level, text, sticky }));
 }
 export function dismissToast(id: string): void { toasts.set((list) => list.filter((t) => t.id !== id)); }
+
+/** 打开着的弹窗数（Dialogs.tsx 的 useModalLayer）。大于 0 时提示列设为 inert：提示在遮罩之下，键盘也不能进入。 */
+export const modalCount = new Store<number>(0);
 
 /**
  * 提示列中各条提示到达的先后（app.tsx 的 ToastColumn 按它把最新的一条排在最上面）。sync 传入当前显示的全部提示键：

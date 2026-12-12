@@ -455,3 +455,209 @@ test("#43 长草稿加多条通知：输入框的“停止”“追加”“排�
   await assertActionsReachable(page, ["send"], "停止后");
   assert.match(await byId(page, "composer").innerText(), /第 25 行草稿/, "草稿还在输入框中");
 });
+
+// 第二轮审查的复现。
+
+/** 让下一次发送被服务端拒绝（409 rpcRejected，提示文字为 message），等提示出现后撤掉拦截。 */
+async function rejectOnce(page, message) {
+  await page.route("**/api/sessions/*/control", route => route.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify({ error: "rpcRejected", message }) }));
+  await byId(page, "composer").fill("会被拒绝的消息");
+  await byId(page, "composer").press("Escape");
+  await byId(page, "composer").press("Enter");
+  await page.locator('[data-testid="toast"].error').filter({ hasText: message }).first().waitFor();
+  await until(async () => page.evaluate(() => !document.querySelector('[data-testid="composer"]')?.hasAttribute("aria-busy")));
+  await page.unroute("**/api/sessions/*/control");
+}
+
+test("#43 窄窗口侧栏展开（第二轮 P1）：700×700 下没有打开会话和打开会话后，普通错误和带“打开”的通知都可见、可点，不被侧栏盖住", { timeout: 180_000 }, async t => {
+  const s = await setup(t, { fallback: { segments: [{ type: "text", text: "好的" }] } }, { serverOptions: () => ({ plugins: [pluginDir] }) }); if (!s) return;
+  const { page, fixture } = s;
+  const conflicts = allowConflicts(page, [rejectedPrompt]);
+  await page.setViewportSize({ width: 700, height: 700 });
+  await byId(page, "sidebar").waitFor();
+  assert.ok(await page.evaluate(() => !document.querySelector(".layout").classList.contains("no-sidebar")), "侧栏默认展开");
+  // 没有打开会话：带“打开”的 sticky 通知。
+  plugin().notify({ id: "narrow-open", level: "info", title: "任务甲有新的结果", nodeId: "uitest:session:a", sticky: true });
+  const note = byId(page, "notification").filter({ hasText: "任务甲有新的结果" });
+  await note.waitFor();
+  await assertVisible(page, note, "没有打开会话");
+  const width = await note.evaluate(el => el.getBoundingClientRect().width);
+  assert.ok(width >= 200, `通知宽 ${width}，应不小于 200`);
+  const open = note.getByRole("button", { name: "打开" });
+  const hit = await open.evaluate(el => { const r = el.getBoundingClientRect(); const h = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return !!h && el.contains(h); });
+  assert.ok(hit, "“打开”的中心取到按钮本身");
+  await note.locator('[aria-label="关闭"]').click();
+
+  // 打开会话后（侧栏仍展开）：发送被拒的普通错误提示可见。
+  await newSession(page, fixture);
+  if (await page.evaluate(() => document.querySelector(".layout").classList.contains("no-sidebar"))) await page.locator(".sidebar-toggle").click();
+  await rejectOnce(page, "测试用的窄窗口发送被拒");
+  await assertVisible(page, page.locator('[data-testid="toast"].error').filter({ hasText: "测试用的窄窗口发送被拒" }), "打开会话后");
+  await conflicts.verify();
+});
+
+test("#43 两条长标题横幅加长草稿（第二轮 P2）：1000×400、运行中的主会话，通知不盖住“处理”，“停止”可以点中", { timeout: 180_000 }, async t => {
+  const running = { fallback: { segments: [{ type: "text", text: "运行中" }, { type: "hang" }] } };
+  const s = await setup(t, running, { serverOptions: () => ({ plugins: [pluginDir] }) }); if (!s) return;
+  const { page, fixture } = s;
+  await page.setViewportSize({ width: 1000, height: 400 });
+  await newSession(page, fixture);
+  await send(page, "开始一轮不会结束的运行");
+  await byId(page, "stop").waitFor();
+  const id = await chatId(page);
+  for (const n of [1, 2]) plugin().addForm({ id: "long" + n, title: FORM_TITLE + n, nodeId: "pane:session:" + id, fields: [{ id: "note", label: "说明", type: "text" }] });
+  await until(async () => (await byId(page, "node-pending-banner").count()) === 2);
+  await byId(page, "composer").fill(Array.from({ length: 10 }, (_, i) => `第 ${i + 1} 行草稿`).join("\n"));
+  await byId(page, "composer").press("Escape");
+  plugin().notify({ id: "sticky-plain", level: "info", title: "需要手动关闭的通知", sticky: true });
+  await byId(page, "notification").filter({ hasText: "需要手动关闭的通知" }).waitFor();
+  await assertReachable(page, '[data-testid="chat"]', "两条横幅加长草稿", 1);
+  await assertActionsReachable(page, ["stop"], "两条横幅加长草稿");
+  await page.locator('[data-testid="node-pending-banner"]').nth(1).getByRole("button", { name: "处理" }).click({ timeout: 5000 });
+  await byId(page, "form-dialog").waitFor();
+});
+
+test("#43 弹窗打开时（第二轮 P2）：被遮罩盖住的通知不进入键盘焦点顺序，Tab 不会走到通知里的按钮", { timeout: 120_000 }, async t => {
+  const s = await setup(t, { fallback: { segments: [{ type: "text", text: "好的" }] } }, { serverOptions: () => ({ plugins: [pluginDir] }) }); if (!s) return;
+  const { page, fixture } = s;
+  await page.setViewportSize({ width: 800, height: 400 });
+  await newSession(page, fixture);
+  await send(page, "你好");
+  await idle(s);
+  await byId(page, "model-button").click();
+  await byId(page, "model-picker").waitFor();
+  plugin().notify({ id: "behind-modal", level: "info", title: "任务甲有新的结果", nodeId: "uitest:session:a", sticky: true });
+  await byId(page, "notification").filter({ hasText: "任务甲有新的结果" }).waitFor();
+  for (let i = 0; i < 12; i++) {
+    await page.keyboard.press("Tab");
+    const inToasts = await page.evaluate(() => !!document.activeElement?.closest('[data-testid="toast-column"]'));
+    assert.ok(!inToasts, `第 ${i + 1} 次 Tab 后焦点在被遮住的通知里`);
+  }
+  await page.keyboard.press("Escape");
+  await byId(page, "model-picker").waitFor({ state: "detached" });
+  // 弹窗关闭后通知恢复可以操作。
+  await byId(page, "notification").getByRole("button", { name: "打开" }).click({ timeout: 5000 });
+});
+
+test("#43 长连续文字的通知（第二轮 P2）：提示列不横向滚动，之后到达的提示在可见区内", { timeout: 120_000 }, async t => {
+  const s = await setup(t, { fallback: { segments: [{ type: "text", text: "好的" }] } }, { serverOptions: () => ({ plugins: [pluginDir] }) }); if (!s) return;
+  const { page, fixture } = s;
+  await page.setViewportSize({ width: 1000, height: 650 });
+  await newSession(page, fixture);
+  plugin().notify({ id: "long-name", level: "info", sticky: true, title: "构建产物 " + "release-candidate-build-artifact-".repeat(6) + "x86_64.tar.gz" });
+  const long = byId(page, "notification").filter({ hasText: "构建产物" });
+  await long.waitFor();
+  const box = await long.boundingBox();
+  await page.mouse.move(box.x + box.width / 2, box.y + 10);
+  await page.mouse.wheel(600, 0);
+  await page.waitForTimeout(300);
+  const column = byId(page, "toast-column");
+  const sizes = await column.evaluate(el => { el.scrollLeft = 1000; return { left: el.scrollLeft, scroll: el.scrollWidth, client: el.clientWidth }; });
+  assert.equal(sizes.left, 0, "提示列不能横向滚动");
+  assert.ok(sizes.scroll <= sizes.client + 1, `提示列没有横向溢出（${sizes.scroll} > ${sizes.client}）`);
+  await assertVisible(page, long, "长连续文字的通知");
+  await page.mouse.move(5, 640);
+  plugin().notify({ id: "after-long", level: "info", title: "之后到达的通知" });
+  const after = byId(page, "notification").filter({ hasText: "之后到达的通知" });
+  await after.waitFor();
+  await assertVisible(page, after, "之后到达的通知");
+});
+
+test("#43 斜杠补全展开时（第二轮 P2）：被补全列表盖住的限时通知暂停计时，补全关闭后才开始计时", { timeout: 120_000 }, async t => {
+  const s = await setup(t, { fallback: { segments: [{ type: "text", text: "好的" }] } }, { serverOptions: () => ({ plugins: [pluginDir] }) }); if (!s) return;
+  const { page, fixture } = s;
+  await page.setViewportSize({ width: 1000, height: 450 });
+  await newSession(page, fixture);
+  await send(page, "你好");
+  await idle(s);
+  await byId(page, "composer").fill("/");
+  await byId(page, "completion").waitFor();
+  plugin().notify({ id: "covered", level: "info", title: "任务甲有新的结果", nodeId: "uitest:session:a" });
+  const note = byId(page, "notification").filter({ hasText: "任务甲有新的结果" });
+  await note.waitFor();
+  const covered = await note.evaluate(el => { const r = el.getBoundingClientRect(); const h = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return !!h?.closest('[data-testid="completion"]'); });
+  assert.ok(covered, "通知被补全列表盖住");
+  await page.waitForTimeout(6500);
+  assert.equal(await note.count(), 1, "被盖住期间超过 5 秒仍在");
+  await byId(page, "composer").press("Escape");
+  await byId(page, "completion").waitFor({ state: "detached" });
+  await page.mouse.move(5, 440);
+  const shown = Date.now();
+  await note.waitFor({ state: "detached", timeout: 12_000 });
+  const elapsed = Date.now() - shown;
+  assert.ok(elapsed >= 3500, `补全关闭后约 5 秒才消失，实际 ${elapsed} 毫秒`);
+});
+
+test("#43 鼠标先停在提示出现的位置（第二轮 P2）：插件通知和普通错误提示都暂停计时，移开后才消失", { timeout: 120_000 }, async t => {
+  const s = await setup(t, { fallback: { segments: [{ type: "text", text: "好的" }] } }, { serverOptions: () => ({ plugins: [pluginDir] }) }); if (!s) return;
+  const { page, fixture } = s;
+  const conflicts = allowConflicts(page, [rejectedPrompt]);
+  await page.setViewportSize({ width: 1200, height: 768 });
+  await newSession(page, fixture);
+  await send(page, "你好");
+  await idle(s);
+  const column = await byId(page, "toast-column").boundingBox();
+  const spot = { x: column.x + column.width - 150, y: column.y + 14 };
+  await page.mouse.move(spot.x, spot.y);
+  plugin().notify({ id: "under-mouse", level: "info", title: "出现在鼠标下的通知" });
+  const note = byId(page, "notification").filter({ hasText: "出现在鼠标下的通知" });
+  await note.waitFor();
+  await page.waitForTimeout(7000);
+  assert.equal(await note.count(), 1, "鼠标停在通知上，超过 5 秒仍在");
+  await page.mouse.move(5, 760);
+  await note.waitFor({ state: "detached", timeout: 10_000 });
+
+  await page.mouse.move(spot.x, spot.y);
+  await rejectOnce(page, "出现在鼠标下的错误");
+  const error = page.locator('[data-testid="toast"].error').filter({ hasText: "出现在鼠标下的错误" });
+  await page.waitForTimeout(10_000);
+  assert.equal(await error.count(), 1, "鼠标停在错误提示上，超过 8 秒仍在");
+  await page.mouse.move(5, 760);
+  await error.waitFor({ state: "detached", timeout: 12_000 });
+  await conflicts.verify();
+});
+
+test("#43 窄窗口没有打开会话（第二轮 P2）：侧栏收起时通知不盖住“☰”", { timeout: 120_000 }, async t => {
+  const s = await setup(t, { fallback: { segments: [{ type: "text", text: "好的" }] } }, { serverOptions: () => ({ plugins: [pluginDir] }) }); if (!s) return;
+  const { page } = s;
+  await page.setViewportSize({ width: 400, height: 620 });
+  await byId(page, "sidebar").waitFor();
+  if (!await page.evaluate(() => document.querySelector(".layout").classList.contains("no-sidebar"))) await page.locator(".sidebar-toggle").click();
+  plugin().notify({ id: "short", level: "info", title: "短通知", sticky: true });
+  const note = byId(page, "notification").filter({ hasText: "短通知" });
+  await note.waitFor();
+  const result = await page.evaluate(() => {
+    const toggle = document.querySelector(".sidebar-toggle"); const r = toggle.getBoundingClientRect();
+    const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    return !!hit && (hit === toggle || toggle.contains(hit));
+  });
+  assert.ok(result, "“☰”的中心取到按钮本身");
+  await assertVisible(page, note, "短通知");
+  await page.locator(".sidebar-toggle").click({ timeout: 5000 });
+  await until(async () => page.evaluate(() => !document.querySelector(".layout").classList.contains("no-sidebar")));
+});
+
+test("#43 提示的键盘顺序（第二轮 P3）：DOM 顺序与显示顺序一致，最新的一条在最前，Tab 先到最新的一条", { timeout: 120_000 }, async t => {
+  const s = await setup(t, { fallback: { segments: [{ type: "text", text: "好的" }] } }, { serverOptions: () => ({ plugins: [pluginDir] }) }); if (!s) return;
+  const { page, fixture } = s;
+  await page.setViewportSize({ width: 1000, height: 600 });
+  await newSession(page, fixture);
+  for (const n of [1, 2, 3]) {
+    plugin().notify({ id: "n" + n, level: "info", title: `第 ${n} 条通知`, nodeId: "uitest:session:a", sticky: true });
+    await byId(page, "notification").filter({ hasText: `第 ${n} 条通知` }).waitFor();
+  }
+  const order = await page.evaluate(() => {
+    const items = [...document.querySelectorAll('[data-testid="toast-column"] [data-testid="notification"]')];
+    return { dom: items.map(el => el.querySelector(".toast-title").textContent), visual: [...items].sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top).map(el => el.querySelector(".toast-title").textContent) };
+  });
+  assert.deepEqual(order.dom, ["第 3 条通知", "第 2 条通知", "第 1 条通知"], "DOM 顺序最新在前");
+  assert.deepEqual(order.visual, order.dom, "显示顺序与 DOM 顺序一致");
+  // 从提示列之前最后一个可聚焦的元素按 Tab，焦点进入最新的一条。
+  await byId(page, "composer").focus();
+  for (let i = 0; i < 20; i++) {
+    await page.keyboard.press("Tab");
+    const inToasts = await page.evaluate(() => document.activeElement?.closest('[data-testid="notification"]')?.querySelector(".toast-title")?.textContent ?? null);
+    if (inToasts) { assert.equal(inToasts, "第 3 条通知", "Tab 先到最新的一条"); return; }
+  }
+  assert.fail("Tab 没有进入提示列");
+});

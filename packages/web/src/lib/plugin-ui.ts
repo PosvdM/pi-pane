@@ -1,6 +1,6 @@
 // 插件交给浏览器的界面状态：持久表单、横幅、通知、面板变更，以及动作与表单的提交流程（plugin-api.md 对应各节）。
 import { api, ApiError, newId } from "./api.ts";
-import { addNotificationTo, manualClose, NOTIFY_MS } from "./plugin-state.ts";
+import { addNotificationTo } from "./plugin-state.ts";
 import { Operation, type OpEntry, type OpHost, type OpOptions, type OpState, type OpStep, type OpText } from "./operation.ts";
 import { actionSpec } from "./plugins.ts";
 import { Store } from "./store.ts";
@@ -92,8 +92,8 @@ function addNotification(notification: PaneNotification): void {
   const before = notifications.get();
   const after = addNotificationTo(before, notification);
   if (after === before) return;
+  // 自动消失的计时在通知显示出来以后进行（PluginDialogs.tsx 的 NotificationToast）。
   notifications.set(after);
-  if (!manualClose(notification)) setTimeout(() => dismissNotification(notification.source, notification.id), NOTIFY_MS[notification.level as "info" | "warning"]);
 }
 
 let installed = false;
