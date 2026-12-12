@@ -85,6 +85,8 @@ export interface PaneQueryResults {
 export interface PaneSessionView extends SessionSnapshot {
   cwd: string;
   sessionFile: string;
+  // 会话视图标题栏的标题：会话名称，没有名称时为首条文本标题，与会话列表和主会话树取同一来源；两者都为空时为空字符串。
+  title: string;
   hosted: boolean;
   state?: PaneSessionState;        // 托管后最近一次读取的状态
   projectTrusted?: boolean;        // pane-bridge 报告的实际信任结果

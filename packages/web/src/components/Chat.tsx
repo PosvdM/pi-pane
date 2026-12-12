@@ -5,7 +5,7 @@ import { closeSession, current, loadOlder, open, openFile, restart } from "../li
 import { extensionUi, emptyUi, overlay } from "../lib/ui-state.ts";
 import { settings } from "../lib/settings.ts";
 import { formKey, forms, openForm, sortedForms } from "../lib/plugin-ui.ts";
-import { openNodeById } from "../lib/navigate.ts";
+import { openNodeById, type PaneTreeNode } from "../lib/navigate.ts";
 import { findNode, trees } from "../lib/tree.ts";
 import type { TreeNode } from "../lib/types.ts";
 import { Composer } from "./Composer.tsx";
@@ -22,25 +22,20 @@ const PHASE_TEXT: Record<string, string> = {
 function money(value: number): string { return value < 0.01 && value > 0 ? "<$0.01" : `$${value.toFixed(2)}`; }
 function tokens(value: number): string { return value >= 1000 ? `${(value / 1000).toFixed(1)}k` : String(value); }
 
-function firstUserText(entries: { type: string; message?: any }[]): string {
-  for (const entry of entries) {
-    const content = entry.type === "message" && entry.message?.role === "user" ? entry.message.content : undefined;
-    const text = typeof content === "string" ? content : Array.isArray(content) ? content.filter((b: any) => b.type === "text").map((b: any) => b.text).join(" ") : "";
-    if (text.trim()) return text.trim().slice(0, 80);
-  }
-  return "";
-}
-
 function Header({ details }: { details?: ReturnType<typeof useDetails> }) {
   const state = useStore(current)!;
   const view = state.model!.view;
   const model = view.state?.model;
   const stats = state.stats;
   const phase = view.inFlight?.phase ?? "idle";
+  // 标题与侧栏同一来源：优先取主会话树中这个会话的节点（名称和首条消息变化时随树更新），树里还没有它时取快照的 title。
+  useStore(trees);
+  const node = findNode("pane:session:" + state.id) as PaneTreeNode | undefined;
+  const title = node?.kind === "session" ? (node.paneSession?.untitled ? "" : node.title) : view.title;
   return (
     <div class="chat-head">
       <div class="title-block">
-        <div class="title" data-testid="session-title">{view.state?.sessionName || firstUserText(state.model!.entries) || "新会话"}</div>
+        <div class="title" data-testid="session-title">{title || "新会话"}</div>
         <div class="subtitle" title={view.sessionFile}>{view.cwd}</div>
       </div>
       <div class="head-meta">
