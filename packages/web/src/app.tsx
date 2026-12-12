@@ -1,5 +1,5 @@
 // 应用外壳：主界面（侧栏 + 会话视图 + 弹窗）。
-import { useEffect } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef } from "preact/hooks";
 import { installEventHandlers } from "./lib/events.ts";
 import { current, detach, lastSessionId, open } from "./lib/session.ts";
 import { useStore } from "./lib/store.ts";
@@ -7,7 +7,7 @@ import { link, start, stop } from "./lib/ws.ts";
 import { installTab, tabReady } from "./lib/tab.ts";
 import { restoreClaims } from "./lib/saved-drafts.ts";
 import { sidebarOpen } from "./lib/actions.ts";
-import { overlay } from "./lib/ui-state.ts";
+import { ArrivalOrder, overlay, toastKeys, toasts } from "./lib/ui-state.ts";
 import { ChatView } from "./components/Chat.tsx";
 import { ChoiceView, ExtensionDialog, Toasts, TrustDialog } from "./components/Dialogs.tsx";
 import { Overlays } from "./components/Overlays.tsx";
@@ -15,7 +15,7 @@ import { BannerStack, FormDialog, PluginToasts } from "./components/PluginDialog
 import { PluginSessionView } from "./components/PluginSession.tsx";
 import { Sidebar } from "./components/Sidebar.tsx";
 import { pluginView } from "./lib/plugin-session.ts";
-import { installPluginHandlers } from "./lib/plugin-ui.ts";
+import { installPluginHandlers, notifications, pendingOps } from "./lib/plugin-ui.ts";
 import { refreshPlugins } from "./lib/plugins.ts";
 import { syncSources } from "./lib/tree.ts";
 
@@ -24,14 +24,30 @@ installEventHandlers();
 installPluginHandlers(() => { void refreshPlugins().then(syncSources); });
 
 /**
- * 提示列：普通提示与插件通知同在一列，各条靠右。提示列在文档流中占位，放在工作区（或加载页）顶部，
- * 出现时把下面的内容往下推、消失时收回，不盖住任何控件，窗口多窄都一样。弹窗打开时提示在遮罩之下，弹窗自己的失败在弹窗内显示。
+ * 提示列：普通提示、插件通知和结果未知的动作同在一列，浮在会话视图的消息区之上，不占布局空间（位置和尺寸见 style.css 的 .toast-column）。
+ * 最新到达的一条排在最上面；有新提示到达时提示列滚回顶部，新提示一定在可见区内。plugins 为 false 时（启动页）只显示普通提示。
  */
 function ToastColumn({ plugins }: { plugins: boolean }) {
+  const list = useStore(toasts);
+  const notes = useStore(notifications);
+  const actions = useStore(pendingOps);
+  const arrivals = useRef(new ArrivalOrder()).current;
+  const latest = arrivals.sync([
+    ...list.map((t) => toastKeys.toast(t.id)),
+    ...(plugins ? actions.map((a) => toastKeys.action(a.key)) : []),
+    ...(plugins ? notes.map((n) => toastKeys.notification(n.source, n.id)) : []),
+  ]);
+  const column = useRef<HTMLDivElement>(null);
+  const shown = useRef(0);
+  useLayoutEffect(() => {
+    if (latest > shown.current && column.current) column.current.scrollTop = 0;
+    shown.current = latest;
+  }, [latest]);
+  const order = (key: string) => arrivals.of(key);
   return (
-    <div class="toast-column" data-testid="toast-column">
-      <Toasts />
-      {plugins && <PluginToasts />}
+    <div class="toast-column" data-testid="toast-column" aria-live="polite" ref={column}>
+      <Toasts order={order} />
+      {plugins && <PluginToasts order={order} />}
     </div>
   );
 }
@@ -55,7 +71,6 @@ function Main() {
       <main class="main">
         <button class="icon-btn sidebar-toggle" title="会话列表" onClick={() => sidebarOpen.set(!sidebar)}>☰</button>
         {net.state !== "open" && <div class="net-banner" data-testid="net-banner">{net.state === "connecting" ? "正在连接…" : "连接已断开，正在重连…"}</div>}
-        <ToastColumn plugins />
         {plugin ? <PluginSessionView /> : state?.model ? <ChatView /> : (
           <div class="placeholder">
             {state?.loading ? "加载中…" : state?.error ? <span class="error-text">{state.error}</span> : (
@@ -82,5 +97,10 @@ export function App() {
   const tab = useStore(tabReady);
   // 本标签页结果未知的领取按 tabId 保存在 sessionStorage 中，主界面显示之前恢复。
   useEffect(() => { void installTab((tabId) => { let storage: Storage | null = null; try { storage = sessionStorage; } catch { /* 不可用。 */ } restoreClaims(storage, tabId); }); }, []);
-  return tab ? <Main /> : <div class="boot-page"><ToastColumn plugins={false} /><div class="boot-card">正在加载…</div></div>;
+  return (
+    <>
+      {tab ? <Main /> : <div class="boot-page"><div class="boot-card">正在加载…</div></div>}
+      <ToastColumn plugins={tab} />
+    </>
+  );
 }

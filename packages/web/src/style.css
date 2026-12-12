@@ -45,8 +45,8 @@ a { color: var(--accent); }
 .field { display: flex; flex-direction: column; gap: 4px; }
 
 /* 启动页：标签页标识确定之前显示 */
-.boot-page { height: 100%; display: flex; flex-direction: column; }
-.boot-card { margin: auto; width: 380px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 24px; display: flex; flex-direction: column; gap: 12px; }
+.boot-page { height: 100%; display: flex; align-items: center; justify-content: center; }
+.boot-card { width: 380px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 24px; display: flex; flex-direction: column; gap: 12px; }
 
 /* 布局 */
 .shell { display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
@@ -139,13 +139,9 @@ a { color: var(--accent); }
 .img-label { color: var(--accent); position: relative; cursor: default; }
 .img-pop { position: absolute; bottom: 100%; left: 0; z-index: 5; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 4px; }
 
-/*
- * 输入框。会话视图的高度不够时（提示列、横幅较多，草稿很长），输入框区域可以收缩：编辑区先缩小（不低于 44px，内部滚动），
- * 操作栏（“停止”“发送”等）不收缩，始终留在窗口内。内容最宽 860px，居中：左右内边距至少 16px，窗口较宽时补足到内容只占 860px。
- */
-.composer-wrap { position: relative; border-top: 1px solid var(--line); background: var(--panel); padding: 8px max(16px, calc((100% - 860px) / 2)) 10px; display: flex; flex-direction: column; min-height: 0; }
-.composer-wrap > * { flex: none; }
-.composer-wrap > .composer { flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column; }
+/* 输入框 */
+.composer-wrap { position: relative; border-top: 1px solid var(--line); background: var(--panel); padding: 8px 16px 10px; }
+.composer-wrap > * { max-width: 860px; margin-left: auto; margin-right: auto; }
 .queue { font-size: 12px; margin-bottom: 6px; }
 .queued { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .badge { display: inline-block; font-size: 11px; border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; margin-right: 6px; }
@@ -159,16 +155,16 @@ a { color: var(--accent); }
 .badge.warn { color: var(--warn); border-color: var(--warn); }
 .composer { border: 1px solid var(--line); border-radius: 10px; background: var(--bg); }
 .composer:focus-within { border-color: var(--accent); }
-.editor { flex: 0 1 auto; min-height: 44px; max-height: 40vh; overflow-y: auto; padding: 10px 12px; outline: none; white-space: pre-wrap; word-break: break-word; counter-reset: image; }
+.editor { min-height: 44px; max-height: 40vh; overflow-y: auto; padding: 10px 12px; outline: none; white-space: pre-wrap; word-break: break-word; counter-reset: image; }
 .editor.empty::before { content: attr(data-placeholder); color: var(--muted); pointer-events: none; position: absolute; }
 .editor[contenteditable="false"] { opacity: .6; }
 .chip { display: inline-block; counter-increment: image; background: var(--accent-soft); color: var(--accent); border-radius: 4px; padding: 0 4px; margin: 0 1px; font-size: 13px; cursor: grab; user-select: all; }
 .chip::before { content: "[Image #" counter(image) "]"; }
 .chip.expired { background: var(--err-soft); color: var(--danger); text-decoration: line-through; }
 .chip.expired::after { content: " 图片已过期，请重新添加"; text-decoration: none; }
-.chip-preview { position: fixed; transform: translateY(-100%); max-width: 256px; max-height: 256px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); z-index: 20; pointer-events: none; }
-.composer-actions { flex: none; display: flex; align-items: center; gap: 8px; padding: 4px 8px 6px; }
-.completion { position: absolute; bottom: 100%; left: 16px; right: 16px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 20px rgba(0,0,0,.12); max-height: 320px; overflow-y: auto; z-index: 10; }
+.chip-preview { position: fixed; transform: translateY(-100%); max-width: 256px; max-height: 256px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); z-index: 24; pointer-events: none; }
+.composer-actions { display: flex; align-items: center; gap: 8px; padding: 4px 8px 6px; }
+.completion { position: absolute; bottom: 100%; left: 16px; right: 16px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 20px rgba(0,0,0,.12); max-height: 320px; overflow-y: auto; z-index: 24; }
 .completion-item { display: flex; gap: 10px; padding: 5px 12px; cursor: pointer; font-size: 13px; }
 .completion-item.active { background: var(--accent-soft); }
 .completion-item .cmd { font-family: var(--mono); }
@@ -201,13 +197,26 @@ a { color: var(--accent); }
 /* 弹窗内操作失败（如回应未送达、切换模型失败、查询表单结果失败）：错误文字显示在弹窗内，直到下一次操作或关闭弹窗。 */
 .dialog-error { margin: 8px 0; padding: 6px 10px; border-radius: 6px; background: var(--err-soft); color: var(--danger); font-size: 13px; white-space: pre-wrap; word-break: break-word; }
 /*
- * 提示列（app.tsx 的 ToastColumn）在文档流中占位，放在工作区顶部、会话视图之前，各条靠右：出现时把会话视图往下推，
- * 不盖住任何控件。左侧留出“☰”按钮（.sidebar-toggle）的宽度；提示很多时列内滚动，最多占工作区高度的 30%，输入框的操作栏始终可见。
+ * 提示列（app.tsx 的 ToastColumn）浮在会话视图的消息区之上（CSS 锚点定位，锚点 --toast-area 是主会话和插件会话的 .messages、
+ * 节点视图的面板正文或占位页），不占布局空间，不改变消息区、横幅和输入框的尺寸。提示列上下各离消息区 8px，在右侧留出消息区滚动条的宽度，
+ * 所以不盖住标题栏、会话视图内的横幅和输入框。消息区低于 72px 时提示列的上边向上越过消息区，保证至少 56px 高，这时盖住的是消息区上方的横幅，
+ * 下边仍在输入框之上。没有锚点时（启动页）四边各离视口 12px。
+ * 提示列本身和提示之间的空白不拦截点击（pointer-events: none），只有提示本身可以点；提示超出提示列时在列内滚动。
+ * 层级在弹窗遮罩（.modal-back，30）、窄窗口的侧栏浮层（25）和输入框的补全列表、图片预览（24）之下，在节点面板抽屉（20）之上。
  */
-.toast-column { flex: none; display: flex; flex-direction: column; align-items: flex-end; padding: 0 12px 0 44px; max-height: 30%; overflow-y: auto; }
-.toast-column:has(.toast) { padding-top: 8px; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
-.toasts { display: flex; flex-direction: column; gap: 8px; width: min(380px, 100%); }
-.toasts:not(:empty) + .toasts { margin-top: 8px; }
+.toast-column {
+  position: fixed; z-index: 22; position-anchor: --toast-area;
+  top: max(0px, min(calc(anchor(top, 4px) + 8px), calc(anchor(bottom, 100vh) - 64px)));
+  bottom: calc(anchor(bottom, 4px) + 8px);
+  left: calc(anchor(left, 4px) + 8px);
+  right: calc(anchor(right, 4px) + 20px);
+  display: flex; flex-direction: column; align-items: flex-end; gap: 8px;
+  overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; pointer-events: none;
+}
+.messages, .placeholder, .node-panel.full > .panel-body { anchor-name: --toast-area; }
+/* 普通提示和插件提示的分组不单独成框，各条提示直接按到达序号（style 的 order）在提示列中排列。 */
+.toast-column > .toasts { display: contents; }
+.toast-column .toast { flex: none; width: min(380px, 100%); pointer-events: auto; }
 .toast { display: flex; gap: 8px; align-items: flex-start; background: var(--panel); border: 1px solid var(--line); border-left: 4px solid var(--accent); border-radius: 6px; padding: 8px 10px; box-shadow: 0 4px 14px rgba(0,0,0,.12); font-size: 13px; }
 .toast.warning { border-left-color: var(--warn); }
 .toast.error { border-left-color: var(--danger); }

@@ -20,6 +20,34 @@ export function toast(text: string, level: Toast["level"] = "info", sticky = fal
 export function dismissToast(id: string): void { toasts.set((list) => list.filter((t) => t.id !== id)); }
 
 /**
+ * 提示列中各条提示到达的先后（app.tsx 的 ToastColumn 按它把最新的一条排在最上面）。sync 传入当前显示的全部提示键：
+ * 第一次出现的键取下一个序号，已不在的键被忘掉，同一个键之后再出现算新到达。返回当前最大的序号，用于判断有没有新提示。
+ */
+export class ArrivalOrder {
+  private seq = 0;
+  private seen = new Map<string, number>();
+  sync(keys: string[]): number {
+    const present = new Set(keys);
+    for (const key of [...this.seen.keys()]) if (!present.has(key)) this.seen.delete(key);
+    let latest = 0;
+    for (const key of keys) {
+      let n = this.seen.get(key);
+      if (n === undefined) { n = ++this.seq; this.seen.set(key, n); }
+      latest = Math.max(latest, n);
+    }
+    return latest;
+  }
+  /** 键的序号；没有登记过的键为 0。 */
+  of(key: string): number { return this.seen.get(key) ?? 0; }
+}
+/** 提示列中各类提示的键：普通提示按 id，结果未知的动作按查询入口的 key，插件通知按来源和 id。 */
+export const toastKeys = {
+  toast: (id: string) => "toast\u0000" + id,
+  action: (key: string) => "action\u0000" + key,
+  notification: (source: string, id: string) => "notification\u0000" + source + "\u0000" + id,
+};
+
+/**
  * 可暂停的倒计时：pause 记下剩余时间，resume 从剩余时间继续；重复调用不重复计时。到时只调用一次 done。
  * 不依赖 DOM，计时器和时钟可注入，供单测使用。
  */

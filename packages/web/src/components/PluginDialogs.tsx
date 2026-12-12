@@ -1,12 +1,13 @@
 // 插件交给浏览器的弹窗与提示：表单、横幅、通知、结果未知的动作（plugin-api.md“表单”“横幅”“通知”“动作”）。
-import { useState } from "preact/hooks";
+import { useRef, useState } from "preact/hooks";
 import { openFromResult, openNodeById } from "../lib/navigate.ts";
 import { sortBanners, visibleBanners } from "../lib/plugin-state.ts";
 import {
-  banners, dismissNotification, formBusy, notifications, openForm, pendingOps, queryForm, queryOp, runAction, settleOp, submitForm,
+  banners, dismissNotification, formBusy, notifications, openForm, pendingOps, queryForm, queryOp, runAction, settleOp, submitForm, type FormBusy,
 } from "../lib/plugin-ui.ts";
 import { actionSpec, pluginName, plugins } from "../lib/plugins.ts";
 import { useStore } from "../lib/store.ts";
+import { toastKeys } from "../lib/ui-state.ts";
 import type { BannerState, FieldGroupValue, FieldValue, FormAnswers, FormField, FormQuestion, FormSpec } from "../lib/types.ts";
 import { Markdown } from "./Message.tsx";
 import { expiresIn, nodeTitle, when } from "./Sidebar.tsx";
@@ -163,8 +164,10 @@ function FormBody({ form, onSubmit, onCancel, busy, error, updated, aside }: {
 export function FormDialog() {
   const open = useStore(openForm);
   const busy = useStore(formBusy);
-  // “查询结果”没有成功时的错误显示在弹窗内（提示列在遮罩之下），按表单归属，再次查询时清除。
-  const [queryFailed, setQueryFailed] = useState<{ key: string; text: string } | null>(null);
+  // 弹窗每打开一次（从关闭到打开，或换成另一个表单）计一次数，用作查询进度视图的 key：关闭再打开时不带回上一次查询的错误。
+  const opening = useRef({ key: null as string | null, count: 0 });
+  const openKey = open?.key ?? null;
+  if (opening.current.key !== openKey) opening.current = { key: openKey, count: opening.current.count + 1 };
   if (!open) return null;
   const { form } = open;
   if (!open.persistent) {
@@ -177,21 +180,7 @@ export function FormDialog() {
   const later = <button class="btn ghost later" data-testid="form-later" title="关闭弹窗，事项留在待处理区" onClick={() => openForm.set(null)}>稍后处理</button>;
   // 本弹窗发出的提交在途时保留表单内容（失败时可以改了再交）；关闭后重开的弹窗只显示进度，不能用新的幂等键再交一次。
   if (state && !(state.state === "submitting" && open.submitting)) {
-    const query = async () => {
-      setQueryFailed(null);
-      const result = await queryForm(form);
-      if (!result) return;
-      if (result.error) setQueryFailed({ key: open.key, text: result.error });
-      if (result.close && openForm.get()?.key === open.key) openForm.set(null);
-    };
-    return (
-      <Shell testid="form-dialog" title={form.title} aside={later}>
-        <p data-testid="form-busy">{state.state === "unknown" ? "提交结果未知：请求超时或连接中断，操作可能仍在进行。"
-          : state.state === "submitting" ? "正在提交，请稍候。" : state.message ?? "已提交，正在处理（可能在等待确认）。"}</p>
-        {queryFailed?.key === open.key && <div class="dialog-error" data-testid="form-query-error" role="alert">{queryFailed.text}</div>}
-        {state.state !== "submitting" && <div class="modal-actions"><button class="btn" data-testid="form-query" onClick={() => void query()}>查询结果</button></div>}
-      </Shell>
-    );
+    return <FormProgress key={opening.current.count} form={form} formKey={open.key} state={state} later={later} />;
   }
   const send = async (outcome: Parameters<typeof submitForm>[1]) => {
     openForm.set({ ...open, submitting: true, error: undefined });
@@ -207,6 +196,29 @@ export function FormDialog() {
   };
   return <FormBody key={open.key + form.revision} form={form} busy={open.submitting} error={open.error} updated={open.updated} aside={later}
     onSubmit={(values) => void send({ status: "submitted", values })} onCancel={() => void send({ status: "cancelled" })} />;
+}
+
+/**
+ * 已提交的持久表单：显示进度和“查询结果”。查询没有成功时错误显示在弹窗内（提示列在遮罩之下），保留到下一次查询或关闭弹窗；
+ * 每次打开弹窗重新挂载，关闭时仍在进行的查询之后失败也不显示到新打开的弹窗里。
+ */
+function FormProgress({ form, formKey: key, state, later }: { form: FormSpec; formKey: string; state: FormBusy; later: any }) {
+  const [queryFailed, setQueryFailed] = useState<string | null>(null);
+  const query = async () => {
+    setQueryFailed(null);
+    const result = await queryForm(form);
+    if (!result) return;
+    if (result.error) setQueryFailed(result.error);
+    if (result.close && openForm.get()?.key === key) openForm.set(null);
+  };
+  return (
+    <Shell testid="form-dialog" title={form.title} aside={later}>
+      <p data-testid="form-busy">{state.state === "unknown" ? "提交结果未知：请求超时或连接中断，操作可能仍在进行。"
+        : state.state === "submitting" ? "正在提交，请稍候。" : state.message ?? "已提交，正在处理（可能在等待确认）。"}</p>
+      {queryFailed && <div class="dialog-error" data-testid="form-query-error" role="alert">{queryFailed}</div>}
+      {state.state !== "submitting" && <div class="modal-actions"><button class="btn" data-testid="form-query" onClick={() => void query()}>查询结果</button></div>}
+    </Shell>
+  );
 }
 
 function Banner({ banner }: { banner: BannerState }) {
@@ -254,8 +266,8 @@ export function BannerStack() {
   );
 }
 
-/** 通知与结果未知的动作，与普通提示同在工作区顶部靠右的提示列中（app.tsx 的 ToastColumn）。 */
-export function PluginToasts() {
+/** 通知与结果未知的动作，与普通提示同在浮动的提示列中（app.tsx 的 ToastColumn）。order 给出每条到达的序号，序号大的排在上面。 */
+export function PluginToasts({ order }: { order: (key: string) => number }) {
   const list = useStore(notifications);
   const actions = useStore(pendingOps);
   useStore(plugins);
@@ -263,7 +275,7 @@ export function PluginToasts() {
   return (
     <div class="toasts plugin-toasts">
       {actions.map((a) => (
-        <div key={a.key} class={"toast " + (a.state === "unknown" ? "warning" : "info")} data-testid="action-pending">
+        <div key={a.key} class={"toast " + (a.state === "unknown" ? "warning" : "info")} data-testid="action-pending" style={{ order: -order(toastKeys.action(a.key)) }}>
           <div class="toast-main">
             <div class="toast-title">{a.message}</div>
             <div class="toast-actions">
@@ -275,7 +287,7 @@ export function PluginToasts() {
         </div>
       ))}
       {list.map((n) => (
-        <div key={n.source + n.id} class={"toast " + n.level} data-testid="notification">
+        <div key={n.source + n.id} class={"toast " + n.level} data-testid="notification" style={{ order: -order(toastKeys.notification(n.source, n.id)) }}>
           <div class="toast-main">
             <div class="toast-title">{n.title}</div>
             {n.body && <Markdown text={n.body} />}

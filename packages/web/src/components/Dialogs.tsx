@@ -4,7 +4,7 @@ import { api, ApiError, newId } from "../lib/api.ts";
 import { current } from "../lib/session.ts";
 import { useStore } from "../lib/store.ts";
 import { trustChanged } from "../lib/events.ts";
-import { choice, dismissToast, extensionUi, pausableTimer, toast, TOAST_MS, toasts, trustRequests, type DialogRequest, type Toast } from "../lib/ui-state.ts";
+import { choice, dismissToast, extensionUi, pausableTimer, toast, TOAST_MS, toastKeys, toasts, trustRequests, type DialogRequest, type Toast } from "../lib/ui-state.ts";
 import type { PaneUiAnswerResult } from "../lib/types.ts";
 
 export function Modal({ title, children, onClose, testid, wide }: { title: string; children: any; onClose?: () => void; testid?: string; wide?: boolean }) {
@@ -170,7 +170,7 @@ export function ChoiceView() {
 }
 
 /** 一条提示：普通提示按 TOAST_MS 自动消失，鼠标停在提示上时暂停计时，移开后按剩余时间继续；sticky 的提示只能手动关闭。 */
-function ToastItem({ item }: { item: Toast }) {
+function ToastItem({ item, order }: { item: Toast; order: number }) {
   const timer = useRef<ReturnType<typeof pausableTimer> | null>(null);
   useEffect(() => {
     if (item.sticky) return;
@@ -179,7 +179,7 @@ function ToastItem({ item }: { item: Toast }) {
     return () => countdown.cancel();
   }, [item.id]);
   return (
-    <div class={"toast " + item.level} data-testid="toast" data-sticky={item.sticky ? "true" : undefined}
+    <div class={"toast " + item.level} data-testid="toast" data-sticky={item.sticky ? "true" : undefined} style={{ order: -order }}
       onMouseEnter={() => timer.current?.pause()} onMouseLeave={() => timer.current?.resume()}>
       <span class="plain-text">{item.text}</span>
       <button class="icon-btn" aria-label="关闭" onClick={() => dismissToast(item.id)}>✕</button>
@@ -187,11 +187,12 @@ function ToastItem({ item }: { item: Toast }) {
   );
 }
 
-export function Toasts() {
+/** 普通提示。order 给出每条提示到达的序号（app.tsx 的 ToastColumn），序号大的排在上面。 */
+export function Toasts({ order }: { order: (key: string) => number }) {
   const list = useStore(toasts);
   return (
-    <div class="toasts" aria-live="polite">
-      {list.map((t) => <ToastItem key={t.id} item={t} />)}
+    <div class="toasts">
+      {list.map((t) => <ToastItem key={t.id} item={t} order={order(toastKeys.toast(t.id))} />)}
     </div>
   );
 }
