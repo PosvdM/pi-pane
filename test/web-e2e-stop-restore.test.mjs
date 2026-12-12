@@ -413,6 +413,9 @@ for (const [back, newline] of [[false, false], [true, false], [true, true]]) {
       deliver.release(); await (await delivered).finished(); await settled(page);
     } finally { deliver.release(); await page.unrouteAll({ behavior: "wait" }); }
     const want = expected(queued);
+    // 在途记录在整个提交结束时删除，关闭的响应到达后还要领取清出的草稿（claim 请求），settled() 不等这个请求。
+    // 最多等 10 秒，仍未删除时由下面的断言报告。
+    await until(async () => (await flights(page, a.ref.id)).length === 0).catch(() => {});
     assert.deepEqual(await flights(page, a.ref.id), [], "送达后丢弃在途提交");
     if (!back) {
       assert.equal(await stored(page, await draftKey(page, a.ref.id)), null);
