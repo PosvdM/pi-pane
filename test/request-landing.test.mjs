@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { piFixture, providerPath, until } from "./fixtures/helpers.mjs";
 import { startServer, open, control, snapshot, request } from "./fixtures/client.mjs";
+import { RequestLedger } from "../packages/server/dist/control.js";
 const commandPath = fileURLToPath(new URL("./fixtures/session-commands.ts", import.meta.url));
 const uiExtension = fileURLToPath(new URL("./fixtures/web-ui.ts", import.meta.url));
 const quick = { fallback: { segments: [{ type: "text", text: "完成" }] } };
@@ -109,4 +110,18 @@ test("去向：切换命令响应后、重绑定之前写者退出，或 pi 拒�
     assert.equal((await control(server, state, { type: "new_session" }, { requestId: rejected })).code, 409);
     assert.deepEqual(await landing(server, rejected), { sessionId: id, settled: true });
   } finally { await server.close(); await f.cleanup(); }
+});
+
+test("第三轮 P1（超过 24 小时）：读去向与执行请求用同一个过期判断，结束超过保留期的请求不再报告去向", async () => {
+  // 保留期：结束后 24 小时（control.ts 的 LEDGER_RETENTION_MS）。
+  const LEDGER_RETENTION_MS = 86_400_000;
+  let now = 1_000;
+  const ledger = new RequestLedger(() => now);
+  await ledger.execute("R1", { a: 1 }, async () => ({ status: "accepted" }), false, "A");
+  ledger.retarget("R1", "B");
+  assert.deepEqual(ledger.landing("R1"), { session: "B", finished: true });
+  now += LEDGER_RETENTION_MS;
+  assert.deepEqual(ledger.landing("R1"), { session: "B", finished: true }, "保留期的最后一刻仍在");
+  now += 1;
+  assert.equal(ledger.landing("R1"), undefined, "过期后直接读去向也查不到，不必等下一次 execute");
 });

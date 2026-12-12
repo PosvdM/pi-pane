@@ -235,8 +235,8 @@ export function Composer({ sessionId, model, commands }: { sessionId: string; mo
     refresh(); setCompletion(null);
   }
 
-  async function runCommand(command: PaneControlCommand, okText?: string): Promise<ControlOutcome> {
-    const outcome = await control(command);
+  async function runCommand(command: PaneControlCommand, okText: string | undefined, requestId: string): Promise<ControlOutcome> {
+    const outcome = await control(command, undefined, undefined, requestId);
     if (!outcome.ok) toast(outcome.error.code === "revisionChanged" ? "会话状态已变化，请确认后重新执行命令" : outcome.error.message, outcome.error.code === "revisionChanged" ? "warning" : "error");
     else if (outcome.result.status === "accepted" && outcome.result.result?.cancelled) toast("操作被扩展取消", "warning");
     else if (okText) toast(okText);
@@ -246,9 +246,10 @@ export function Composer({ sessionId, model, commands }: { sessionId: string; mo
   /**
    * 处理斜杠命令。返回 ok：已执行，清空输入；failed：执行失败，保留输入；
    * prompt：扩展命令、技能或提示模板，原样用 prompt 发送（运行中也用 prompt，扩展命令立即执行）。
+   * requestId 是这次提交的 id（与在途记录相同），命令发出的第一个控制请求用它，放回时才能按这个请求的去向放回。
    */
-  async function slash(name: string, args: string): Promise<"ok" | "failed" | "unknown" | "prompt"> {
-    const ran = async (command: PaneControlCommand, okText?: string) => { const outcome = await runCommand(command, okText); return outcome.ok ? "ok" as const : outcomeUnknown(outcome.error) ? "unknown" as const : "failed" as const; };
+  async function slash(name: string, args: string, requestId: string): Promise<"ok" | "failed" | "unknown" | "prompt"> {
+    const ran = async (command: PaneControlCommand, okText?: string) => { const outcome = await runCommand(command, okText, requestId); return outcome.ok ? "ok" as const : outcomeUnknown(outcome.error) ? "unknown" as const : "failed" as const; };
     switch (name) {
       case "compact": return ran({ type: "compact", ...(args ? { customInstructions: args } : {}) }, "已压缩");
       case "model": {
@@ -266,7 +267,7 @@ export function Composer({ sessionId, model, commands }: { sessionId: string; mo
         if (!args) { toast(`当前名称：${view.state?.sessionName ?? "（未设置）"}`); return "ok"; }
         return ran({ type: "set_session_name", name: args }, "已设置会话名称");
       case "export": {
-        const outcome = await runCommand({ type: "export" });
+        const outcome = await runCommand({ type: "export" }, undefined, requestId);
         if (!outcome.ok) return outcomeUnknown(outcome.error) ? "unknown" : "failed";
         if (outcome.result.status === "accepted" && outcome.result.result?.exportId) await downloadExport(outcome.result.result.exportId);
         return "ok";
@@ -275,7 +276,7 @@ export function Composer({ sessionId, model, commands }: { sessionId: string; mo
       case "clone": return ran({ type: "clone" });
       case "resume": sidebarOpen.set(true); return "ok";
       case "session": overlay.set("session-info"); return "ok";
-      case "quit": return closeSession();
+      case "quit": return closeSession(requestId);
     }
     // 其余命令原样用 prompt 发送；只能在终端使用的 pi 内置命令由服务端拒绝（unsupportedCommand）。
     return "prompt";
@@ -319,7 +320,8 @@ export function Composer({ sessionId, model, commands }: { sessionId: string; mo
       if (await settleSubmit(localStorage, flight, result.end, requestLanding).catch(() => undefined) === undefined) recoverNow();
       el.removeAttribute("aria-busy"); setBusy(false);
     }
-    if (!result.conflict) return;
+    // 结算要查询去向，期间用户可能已经导航离开：视图已不是原会话时不在当前视图弹窗。
+    if (!result.conflict || stale()) return;
     // 用户看到的状态已过期：草稿已放回输入框，按最新状态请用户重新确认，不自动重发。
     const latest = current.get()?.model?.view;
     const nowRunning = (latest?.inFlight?.phase ?? "idle") !== "idle";
@@ -335,7 +337,7 @@ export function Composer({ sessionId, model, commands }: { sessionId: string; mo
   async function submit(nodes: DraftNode[], command: { name: string; args: string } | null, stale: () => boolean, moved: () => boolean, requestId: string, since: number, delivery?: "steer" | "follow_up", forced?: "prompt" | "steer" | "follow_up"): Promise<{ end: "sent" | "failed" | "unknown"; conflict?: boolean }> {
     let viaPrompt = false;
     if (command) {
-      const outcome = await slash(command.name, command.args);
+      const outcome = await slash(command.name, command.args, requestId);
       if (outcome === "ok") return { end: "sent" };
       if (outcome !== "prompt") return { end: outcome };
       viaPrompt = true;

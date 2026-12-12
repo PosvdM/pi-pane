@@ -9,6 +9,8 @@ function canonical(value: any): string {
  * 按 requestId 去重的请求记录，结束后保留 24 小时。session 是控制请求的去向：登记时为请求发往的会话，
  * 请求引起会话切换时由 retarget 改为切换到的会话（architecture.md“会话切换”），供 GET /api/requests/:requestId 查询。
  */
+/** 请求记录在结束后保留的时长。 */
+export const LEDGER_RETENTION_MS = 86_400_000;
 interface LedgerRecord { hash: string; priority: boolean; finished?: number; result?: any; error?: unknown; session?: string }
 export class RequestLedger {
   private records = new Map<string, LedgerRecord>();
@@ -32,12 +34,13 @@ export class RequestLedger {
   }
   /** 控制请求 id 引起会话切换后，把它的去向改为切换到的会话。不是控制请求或已不在记录中时忽略。 */
   retarget(id: string, session: string): void { const record = this.records.get(id); if (record?.session !== undefined) record.session = session; }
-  /** 控制请求的去向和是否已结束；不是控制请求、没收到或已过期时为 undefined。 */
+  /** 控制请求的去向和是否已结束；不是控制请求、没收到或已过期时为 undefined。与 execute 用同一个过期判断（sweep）。 */
   landing(id: string): { session: string; finished: boolean } | undefined {
-    const record = this.records.get(id);
+    this.sweep(); const record = this.records.get(id);
     return record?.session !== undefined ? { session: record.session, finished: record.finished !== undefined } : undefined;
   }
-  sweep(): void { for (const [id, record] of this.records) if (record.finished !== undefined && this.now() - record.finished > 86400000) this.records.delete(id); }
+  /** 删除结束超过 24 小时的记录。execute 和 landing 都先调用它，过期的请求既不再去重，也不再报告去向。 */
+  sweep(): void { for (const [id, record] of this.records) if (record.finished !== undefined && this.now() - record.finished > LEDGER_RETENTION_MS) this.records.delete(id); }
 }
 export class ControlQueue {
   private waiting: { action: (signal: AbortSignal) => Promise<any>; resolve: (value: any) => void; reject: (error: unknown) => void }[] = [];

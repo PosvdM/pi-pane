@@ -6,7 +6,6 @@ import {
   finishSubmit, flightPrefix, FLIGHT_HELD_RECHECK_MS, LANDING_RETRY_MAX_MS, legacyDraftKey, legacyLock, loadDraft, loadNotice, localSessions, noticeKey, recoverFlights, saveDraft, settleSubmit,
   takePending, unsavedSessions, watchOwner,
 } from "../packages/web/src/lib/restored.ts";
-import { forgetSwitch, rememberSwitch, switchesFrom, SWITCH_LIMIT, SWITCHES_KEY } from "../packages/web/src/lib/switches.ts";
 import { tabLock } from "../packages/web/src/lib/tab.ts";
 
 class MemoryStorage {
@@ -460,16 +459,45 @@ test("#42 侧栏用的本地记录：有草稿、待放回记录或提示的会�
   assert.deepEqual([...localSessions(storage)].sort(), ["B", "D", "有.点"]);
 });
 
-test("#42 本页的切换请求登记：按发起会话列出、得到结果后删除，最多保留 SWITCH_LIMIT 条", () => {
-  const storage = new MemoryStorage();
-  rememberSwitch(storage, "R1", "A"); rememberSwitch(storage, "R2", "A"); rememberSwitch(storage, "R3", "B");
-  assert.deepEqual(switchesFrom(storage, "A"), ["R1", "R2"]); assert.deepEqual(switchesFrom(storage, "C"), []);
-  forgetSwitch(storage, "R1");
-  assert.deepEqual(switchesFrom(storage, "A"), ["R2"]);
-  for (let i = 0; i < SWITCH_LIMIT + 5; i++) rememberSwitch(storage, "N" + i, "X");
-  assert.equal(Object.keys(JSON.parse(storage.getItem(SWITCHES_KEY))).length, SWITCH_LIMIT);
-  assert.deepEqual(switchesFrom(storage, "A"), [], "最早的登记被删除");
-  assert.equal(switchesFrom(storage, "X").length, SWITCH_LIMIT);
+test("第三轮 P2（写满）：发送页把结果写进共享记录时存储写满，共享副本按未写明结果处理，内存不另留一份，两页合计只放回一次", async () => {
+  const storage = new MemoryStorage(); const locks = fakeLocks();
+  const other = await import("../packages/web/src/lib/restored.ts?full-tab");
+  const table = { R1: new Error("网络中断") }; const { landing } = landingTable(table);
+  const flight = beginSubmit(storage, "满B", text("只放回一次"), locks, "R1");
+  assert.notEqual(storage.getItem(flight.key), null, "初次写入成功，共享存储中有副本");
+  // 再写入更长的值（加上 end）就超出配额。
+  storage.quota = [...storage.items].reduce((n, [k, v]) => n + k.length + v.length, 0);
+  assert.equal(await settleSubmit(storage, flight, "failed", landing), undefined, "查不到去向，交给恢复");
+  storage.quota = Infinity;
+  assert.equal(JSON.parse(storage.getItem(flight.key)).end, undefined, "共享副本仍是未写明结果的那份");
+  assert.ok(!unsavedSessions.get().has("满B"), "内存中没有另一份");
+  table.R1 = "满C";
+  const later = flight.at + FLIGHT_GRACE_MS + 1;
+  const c2 = composer(); const detach2 = other.attachComposer("满C", c2.handle);
+  assert.equal(await other.recoverFlights(storage, landing, locks, later), null, "另一页先取回");
+  const c1 = composer(); const detach1 = attachComposer("满C", c1.handle);
+  assert.equal(await recoverFlights(storage, landing, locks, later), null);
+  assert.equal(c1.received.length + c2.received.length, 1, "只放回一次");
+  assert.deepEqual(c2.received, [[unsure(text("只放回一次"))]], "结果退回未写明，按无法确认放回");
+  detach1(); detach2();
+});
+
+test("第三轮 P2（挂起）：一条记录的去向查询挂起时，其他记录照常取回；再次扫描跳过正在处理的记录，不重复查询", async () => {
+  const storage = new MemoryStorage(); const locks = fakeLocks();
+  let resolveHung; const calls = [];
+  const landing = (requestId) => { calls.push(requestId); return requestId === "R1" ? new Promise((resolve) => { resolveHung = resolve; }) : Promise.resolve("挂D"); };
+  storage.setItem(flightPrefix("挂A") + "1000-a", JSON.stringify({ at: 1_000, nodes: text("挂起的"), requestId: "R1" }));
+  storage.setItem(flightPrefix("挂C") + "1000-c", JSON.stringify({ at: 1_000, nodes: text("照常取回"), requestId: "R2" }));
+  const now = 1_000 + FLIGHT_GRACE_MS;
+  let first = false; const scan = recoverFlights(storage, landing, locks, now).then((wait) => { first = true; return wait; });
+  for (let i = 0; i < 20 && !batchKeys(storage, "挂D").length; i++) await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.equal(batchKeys(storage, "挂D").length, 1, "R2 不等 R1 的查询");
+  assert.equal(first, false, "R1 的查询仍挂起");
+  assert.equal(await recoverFlights(storage, landing, locks, now), null, "再次扫描立即返回");
+  assert.deepEqual(calls.filter((id) => id === "R1"), ["R1"], "正在处理的记录不重复查询");
+  resolveHung("挂B");
+  assert.equal(await scan, null);
+  assert.equal(batchKeys(storage, "挂B").length, 1);
 });
 
 test("草稿按标签页分键：每页只读写自己的键，保存直接写入、空草稿删除；会话 id 编码后作前缀，与旧版共用键不会相同", () => {

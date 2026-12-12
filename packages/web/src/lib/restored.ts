@@ -329,7 +329,7 @@ export async function settleSubmit(storage: Storage, flight: Flight, end: "sent"
   let owner: string;
   try { owner = (await landing(flight.requestId)) ?? flight.sessionId; }
   catch {
-    persist(storage, flight.sessionId, flight.key, JSON.stringify({ at: flight.at, nodes: flight.nodes, requestId: flight.requestId, end }));
+    rewriteFlight(storage, flight.sessionId, flight.key, JSON.stringify({ at: flight.at, nodes: flight.nodes, requestId: flight.requestId, end }));
     live.get(flight.key)?.();
     live.delete(flight.key);
     return undefined;
@@ -338,21 +338,41 @@ export async function settleSubmit(storage: Storage, flight: Flight, end: "sent"
   return owner;
 }
 
+/**
+ * 改写在途记录（写明结果 end）。写入失败时：共享存储中已有这条记录的副本就保留它，不在内存里另存一份新值，
+ * 记录只有一份，任何页面取回并删除它之后不会再放回一次；代价是结果退回未写明的状态，按无法确认放回。
+ * 共享存储中没有副本（初次写入就失败，记录只在本页内存中）时照常存在内存。
+ */
+function rewriteFlight(storage: Storage, sessionId: string, key: string, value: string): void {
+  recordsChanged.set((n) => n + 1);
+  try { storage.setItem(key, value); if (memory.delete(key)) changed(); return; } catch { /* 下面按是否有共享副本处理。 */ }
+  let shared = false;
+  try { shared = storage.getItem(key) !== null; } catch { /* 按没有副本处理。 */ }
+  if (shared) { if (memory.delete(key)) changed(); return; }
+  memory.set(key, { sessionId, value }); changed();
+}
+
 /** 恢复时去向查不到的记录：键 → 下次查询的时间和当前间隔。 */
 const retries = new Map<string, { next: number; delay: number }>();
+/** 本页正在取回的在途记录：另一次扫描跳过它们，由正在处理的扫描安排重查。 */
+const recovering = new Set<string>();
 
 /**
  * 取回已无页面等待结果的在途提交（例如提交后刷新或关闭了页面、发送页查不到去向），扫描全部会话的在途记录。
  * 有 Web Locks 时以锁是否仍被持有判断：锁被持有时不取走，稍后重查，锁释放后记录仍在才取回；没有 Web Locks 时只取超过 FLIGHT_STALE_MS 的记录。
  * 取得锁后重读记录：有 requestId 的按 landing 查到的去向放回（服务端没有记录时放回发起提交的会话，查不到时按 LANDING_RETRY_MAX_MS 退避重查），
  * 没有 requestId 的（插件会话的提交、旧版记录）放回发起提交的会话。记录里写明 end 为 failed 的按确定失败放回，其余按结果无法确认放回。
+ * 去向未定时不限次数，直到服务端给出已定的去向：服务端在请求结束后的有限时间内结算（architecture.md“会话切换”），记录过期或服务端重启后也返回已定（没有记录）；
+ * 只有服务端一直连不上时才持续重查，每条记录最多每 LANDING_RETRY_MAX_MS 查一次，页面关闭即停止。单次查询的超时由 landing 自己负责（session.ts 为 10 秒）。
+ * 各条记录同时处理，一条记录的查询不挡住其他记录；本页另一次扫描正在处理的记录跳过。
  * 返回还需多少毫秒后再检查（有尚在保护期内、锁被持有或去向未定的记录时），没有则为 null。
  */
 export async function recoverFlights(storage: Storage, landing: Landing, locks: Locks | null = defaultLocks(), now = Date.now()): Promise<number | null> {
   let recheck: number | null = null;
   const later = (ms: number) => { recheck = Math.min(recheck ?? ms, ms); };
+  const tasks: Promise<void>[] = [];
   for (const key of keys(storage, FLIGHT_ROOT)) {
-    if (live.has(key)) continue;
+    if (live.has(key) || recovering.has(key)) continue;
     const match = /^pi-pane\.inflight\.([^.]+)\./.exec(key);
     const sessionId = match ? decodeId(match[1]!) : "";
     const record = parse(storage, key);
@@ -382,11 +402,13 @@ export async function recoverFlights(storage: Storage, landing: Landing, locks: 
       deliverRestored(storage, owner, [{ nodes: normalize(value.nodes), uncertain: !failed }], failed ? null : "结果无法确认的消息已放回输入框");
       persist(storage, sessionId, key, null);
     };
-    if (locks) await locks.request(key, { ifAvailable: true }, async (held) => {
+    recovering.add(key);
+    const task = locks ? locks.request(key, { ifAvailable: true }, async (held) => {
       if (held) await recover();
       else if (read(storage, key) !== null) later(FLIGHT_HELD_RECHECK_MS);
-    });
-    else await recover();
+    }) : recover();
+    tasks.push(Promise.resolve(task).catch(() => {}).finally(() => { recovering.delete(key); }));
   }
+  await Promise.all(tasks);
   return recheck;
 }
