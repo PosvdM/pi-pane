@@ -62,7 +62,7 @@ export interface PanePlugin {
   };
   panels?: {
     list(): PanelSpec[];
-    content(panelId: string, nodeId?: string): Promise<PanelContent>;
+    content(panelId: string, nodeId?: string, page?: PanelPage): Promise<PanelContent>;   // page 只用于 timeline，见“面板”
   };
   actions?: {
     list(): ActionSpec[];                                          // 静态目录
@@ -509,8 +509,14 @@ export type PanelContent =
   | { type: "keyValue"; rows: { key: string; value: string }[] }
   | { type: "table"; columns: { key: string; title: string }[]; rows: TableRow[] }
   | { type: "list"; items: ListItem[] }
-  | { type: "timeline"; items: TimelineItem[]; hasMoreBefore: boolean }
+  | { type: "timeline"; items: TimelineItem[]; hasMoreBefore: boolean; beforeCursor?: string }   // hasMoreBefore 为 true 时必须给 beforeCursor
   | { type: "steps"; title?: string; steps: StepItem[]; progress?: { current: number; total: number } };
+
+/** timeline 向上加载更多：取 before 之前、最新的至多 limit 条 */
+export interface PanelPage {
+  before: string;                      // 上一次 timeline 内容的 beforeCursor，原样传回
+  limit: number;                       // 1–200
+}
 
 export interface TableRow {
   rowId: string;                       // 面板内唯一；调用行动作时作为 target.rowId
@@ -546,6 +552,9 @@ export interface StepItem {            // 有先后顺序的阶段，如会议�
 - `sidebar` 面板显示在侧栏树下方，标题带角标；`node` 面板在打开符合 `appliesTo` 的节点时显示在会话视图右侧（group 和 resource 节点时代替会话视图）。没有 `appliesTo` 的 `node` 面板适用于该插件自己的全部节点。
 - 内容按需拉取：显示时调用 `panels.content()`。插件调用 `ctx.panelChanged()` 推送变化：带 `badgeCount` 时立即更新角标；正在显示且受影响的面板重新拉取。
 - 每种 `type` 由 pi-pane 内置组件渲染；`timeline` 支持向上加载更多。不认识的 `type` 显示“此面板需要更新的 pi-pane”。
+- **timeline 分页**：不带 `page` 时插件返回最新的一段条目，按时间升序。`hasMoreBefore` 为 true 时必须给 `beforeCursor`（1–1024 个字符的不透明字符串），pi-pane 加载更早的条目时把它原样放进 `page.before` 再调用 `content()`；插件返回该游标之前、最新的至多 `page.limit` 条，按时间升序，`hasMoreBefore` 和 `beforeCursor` 的含义不变。带 `page` 时返回的内容必须仍是 `timeline`，否则按插件结果无效处理。同一面板内条目的 `id` 唯一，pi-pane 按 `id` 合并各页，不依赖 `seq` 做分页。`page` 参数和 `beforeCursor` 是不升协议版本的兼容扩展（见“版本”），协商结果为 v1 或 v2 的插件都可以实现。不认识 `page` 的插件忽略它、返回最新的一段：返回的条目都已加载过时，pi-pane 当作没有更早的条目，不再提供加载更多。
+- **timeline 更新**：`ctx.panelChanged()` 之后，pi-pane 只重取最新的一段，按 `id` 合并，保留已加载的更早条目；最新一段的第一条不在已加载的条目中且它的 `hasMoreBefore` 为 true 时，说明两者之间可能有缺口，pi-pane 丢掉更早的条目，从最新一段重新开始。最新一段的 `hasMoreBefore` 为 false 时，它就是全部条目。
+- 面板内容不符合上面的类型时（如缺字段、`id` 重复、`hasMoreBefore` 为 true 却没有 `beforeCursor`），pi-pane 按插件结果无效处理，面板显示错误。`markdown`、`keyValue`、`table`、`list` 四种类型只检查 `type`。
 - 面板里的 Markdown 按 [architecture.md](architecture.md#渲染与资源安全) 的规则渲染。
 
 ## 幂等规则

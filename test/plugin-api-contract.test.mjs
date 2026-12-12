@@ -102,7 +102,7 @@ const equivalent = {
   },
   panels: {
     list() { return actual.panels!.list(); },
-    async content(id, nodeId) { return actual.panels!.content(id, nodeId); },
+    async content(id, nodeId, page) { return actual.panels!.content(id, nodeId, page); },
   },
   actions: {
     list() { return actual.actions!.list(); },
@@ -132,6 +132,7 @@ const panels: API.PanelContent[] = [
   { type: 'table', columns: [{ key: '列', title: '列' }], rows: [{ rowId: '行', cells: { 列: '值' }, actions: ['sample.echo'] }] },
   { type: 'list', items: [{ id: '项', title: '条目' }] },
   { type: 'timeline', items: [{ id: '项', seq: 1, badge: '测试', author: '作者', markdown: '内容', time: origin.receivedAt }], hasMoreBefore: false },
+  { type: 'timeline', items: [], hasMoreBefore: true, beforeCursor: '游标' },
   { type: 'steps', steps: [{ id: '步骤', title: '测试', status: 'done' }], progress: { current: 1, total: 1 } },
 ];
 const banner: API.BannerState = { id: '提示', source: 'sample', sourceUnavailable: false, level: 'info', title: '测试' };
@@ -219,7 +220,13 @@ test('激活发布横幅、持久表单与面板，停用取消全部监听', as
   const banners = ctx.listBanners(); banners[0].title = '外部修改';
   assert.equal(ctx.listBanners()[0].title, '持久提示');
   ctx.clearBanner('temporary'); assert.equal(ctx.listBanners().length, 1);
-  assert.deepEqual(plugin.panels.list().map(panel => panel.id), ['sample.panel']);
+  assert.deepEqual(plugin.panels.list().map(panel => panel.id), ['sample.panel', 'sample.log']);
+  const latest = await plugin.panels.content('sample.log');
+  assert.deepEqual(latest.items.map(item => item.id), ['log-5', 'log-6', 'log-7']);
+  assert.equal(latest.hasMoreBefore, true);
+  const older = await plugin.panels.content('sample.log', undefined, { before: latest.beforeCursor, limit: 10 });
+  assert.deepEqual(older.items.map(item => item.id), ['log-1', 'log-2', 'log-3', 'log-4']);
+  assert.equal(older.hasMoreBefore, false); assert.equal(older.beforeCursor, undefined);
   assert.deepEqual(await plugin.panels.content('sample.panel'), { type: 'keyValue', rows: [{ key: '来源', value: 'sample' }] });
   await assert.rejects(plugin.panels.content('missing'), /不存在/);
   const trees = [], events = [];

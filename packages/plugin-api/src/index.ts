@@ -20,7 +20,7 @@ export interface PanePlugin {
   };
   panels?: {
     list(): PanelSpec[];
-    content(panelId: string, nodeId?: string): Promise<PanelContent>;
+    content(panelId: string, nodeId?: string, page?: PanelPage): Promise<PanelContent>;   // page 只用于 timeline
   };
   actions?: {
     list(): ActionSpec[];                                          // 静态目录
@@ -277,8 +277,14 @@ export type PanelContent =
   | { type: "keyValue"; rows: { key: string; value: string }[] }
   | { type: "table"; columns: { key: string; title: string }[]; rows: TableRow[] }
   | { type: "list"; items: ListItem[] }
-  | { type: "timeline"; items: TimelineItem[]; hasMoreBefore: boolean }
+  | { type: "timeline"; items: TimelineItem[]; hasMoreBefore: boolean; beforeCursor?: string }   // hasMoreBefore 为 true 时必须给 beforeCursor
   | { type: "steps"; title?: string; steps: StepItem[]; progress?: { current: number; total: number } };
+
+/** timeline 向上加载更多：取 before 之前、最新的至多 limit 条 */
+export interface PanelPage {
+  before: string;                      // 上一次 timeline 内容的 beforeCursor，原样传回
+  limit: number;                       // 1–200
+}
 
 export interface TableRow {
   rowId: string;                       // 面板内唯一；调用行动作时作为 target.rowId
