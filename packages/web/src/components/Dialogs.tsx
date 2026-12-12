@@ -1,5 +1,5 @@
 // 弹窗：pi 扩展 UI 对话框、项目信任询问、应用内确认、提示消息。
-import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { api, ApiError, newId } from "../lib/api.ts";
 import { current } from "../lib/session.ts";
 import { useStore } from "../lib/store.ts";
@@ -51,6 +51,8 @@ export function ExtensionDialog() {
   const value = edit && edit.id === request?.id ? edit.value : request?.kind === "editor" ? request.prefill ?? "" : "";
   const setValue = (next: string) => { if (request) setEdit({ id: request.id, value: next }); };
   const [sending, setSending] = useState(false);
+  // 回应未送达时的错误显示在对话框内（提示列在遮罩之下），按对话框 id 归属，再次回应时清除。
+  const [failed, setFailed] = useState<{ id: string; text: string } | null>(null);
   const left = useCountdown(request?.expiresAt);
   const input = useRef<HTMLInputElement & HTMLTextAreaElement>(null);
   useEffect(() => { setTimeout(() => input.current?.focus(), 0); }, [request?.id]);
@@ -59,7 +61,7 @@ export function ExtensionDialog() {
 
   async function answer(body?: { value: string } | { confirmed: boolean }) {
     if (!request || sending) return;
-    setSending(true);
+    setSending(true); setFailed(null);
     // 同一个答案的重试沿用同一 requestId，由服务端去重。
     const key = request.id + JSON.stringify(body ?? null);
     const requestId = attempts.get(key) ?? newId(); attempts.set(key, requestId);
@@ -71,7 +73,9 @@ export function ExtensionDialog() {
     } catch (error) {
       const epoch = error instanceof ApiError && error.code === "epochChanged";
       done = epoch;
-      toast(epoch ? "会话进程已更换，对话框已失效" : `回应未送达：${(error as Error).message}，可以重试`, "warning");
+      const text = epoch ? "会话进程已更换，对话框已失效" : `回应未送达：${(error as Error).message}，可以重试`;
+      toast(text, "warning");
+      if (!epoch) setFailed({ id: request.id, text });
     } finally {
       setSending(false);
       if (done) { attempts.delete(key); removeDialog(id, request.id); }
@@ -81,6 +85,7 @@ export function ExtensionDialog() {
   return (
     <Modal title={request.title || "扩展请求"} onClose={cancel} testid="ui-dialog">
       <div class="muted small">来自 pi 扩展{left !== null ? ` · ${left} 秒后按默认值处理` : ""}</div>
+      {failed?.id === request.id && <div class="dialog-error" data-testid="ui-error" role="alert">{failed.text}</div>}
       {request.kind === "confirm" && (
         <>
           {request.message && <p class="plain-text">{request.message}</p>}
@@ -115,6 +120,8 @@ export function TrustDialog() {
   const requests = useStore(trustRequests);
   const request = requests[0];
   const [remember, setRemember] = useState(false);
+  // 回答未送达时的错误显示在询问框内（提示列在遮罩之下），按询问 id 归属，再次回答时清除。
+  const [failed, setFailed] = useState<{ id: string; text: string } | null>(null);
   const left = useCountdown(request?.expiresAt);
   useEffect(() => { if (request && left === 0) (trustChanged(), trustRequests.set((list) => list.filter((r) => r.id !== request.id))); }, [left]);
   if (!request) return null;
@@ -122,19 +129,24 @@ export function TrustDialog() {
     const body = trusted === undefined ? {} : { decision: { trusted, remember } };
     const key = request.id + JSON.stringify(body);
     const requestId = attempts.get(key) ?? newId(); attempts.set(key, requestId);
+    setFailed(null);
     try {
       await api(`/api/trust/${encodeURIComponent(request.id)}`, { requestId, ...body });
       attempts.delete(key); (trustChanged(), trustRequests.set((list) => list.filter((r) => r.id !== request.id)));
     } catch (error) {
       // 询问已处理或过期时关闭；其他失败保留询问以便重试。
       if (error instanceof ApiError && error.code === "trustExpired") { attempts.delete(key); (trustChanged(), trustRequests.set((list) => list.filter((r) => r.id !== request.id))); }
-      else toast(`回答未送达：${(error as Error).message}，可以重试`, "warning");
+      else {
+        const text = `回答未送达：${(error as Error).message}，可以重试`;
+        toast(text, "warning"); setFailed({ id: request.id, text });
+      }
     }
   }
   return (
     <Modal title="项目信任" onClose={() => void decide()} testid="trust-dialog">
       <p>是否信任项目 <code>{request.cwd}</code>？</p>
       <p class="muted small">信任只决定是否加载项目的设置和资源（扩展、技能、MCP 等）。AGENTS.md 等上下文文件不受信任设置影响，始终加载。{left !== null ? ` ${left} 秒后视为未作答。` : ""}</p>
+      {failed?.id === request.id && <div class="dialog-error" data-testid="trust-error" role="alert">{failed.text}</div>}
       <label class="check"><input type="checkbox" checked={remember} onChange={(e) => setRemember(e.currentTarget.checked)} /> 记住此选择</label>
       <div class="modal-actions">
         <button class="btn" data-testid="trust-no" onClick={() => void decide(false)}>不信任</button>
@@ -182,26 +194,4 @@ export function Toasts() {
       {list.map((t) => <ToastItem key={t.id} item={t} />)}
     </div>
   );
-}
-
-/** 最近一次写入 --head-bottom 的标题栏；卸载时只由它清除，避免新标题栏挂载后被旧标题栏的清理覆盖。 */
-let anchorOwner: Element | null = null;
-/**
- * 会话视图的标题栏（主会话和插件会话共用）。标题栏底边的位置写入 --head-bottom，右上角的提示列从标题栏下方开始，
- * 不遮住标题栏右侧的按钮。标题栏自身或所在视图改变尺寸（窗口缩放、横幅增减）以及主区域增减子元素（如断线提示）时重新计算。
- */
-export function ChatHead({ children }: { children: any }) {
-  const ref = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    const el = ref.current; if (!el) return;
-    const root = document.documentElement.style;
-    const place = () => { anchorOwner = el; root.setProperty("--head-bottom", `${Math.round(el.getBoundingClientRect().bottom)}px`); };
-    const resized = new ResizeObserver(place);
-    resized.observe(el); if (el.parentElement) resized.observe(el.parentElement); resized.observe(document.body);
-    const main = el.closest(".main"); const added = new MutationObserver(place);
-    if (main) added.observe(main, { childList: true });
-    place();
-    return () => { resized.disconnect(); added.disconnect(); if (anchorOwner === el) { anchorOwner = null; root.removeProperty("--head-bottom"); } };
-  }, []);
-  return <div class="chat-head" ref={ref}>{children}</div>;
 }
