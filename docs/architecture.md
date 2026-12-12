@@ -1,6 +1,6 @@
 # 总体架构
 
-> 状态：M1 服务端核心、M2 前端核心与 M3（插件服务端与浏览器中的插件界面）已实现，M4 的会议与讨论板面板尚未实现。本文描述完整架构；当前可用接口、前端结构与验收映射见 [development.md](development.md)。
+> 状态：M1 服务端核心、M2 前端核心、M3（插件服务端与浏览器中的插件界面）和 M4 中 pi-pane 一侧的 `steps`、`timeline` 面板已实现，与 pi-agora 会议的联调待 agora 实现后进行。本文描述完整架构；当前可用接口、前端结构与验收映射见 [development.md](development.md)。
 
 pi-pane 是 pi 的轻量 Web 界面。服务端为每个打开的主会话拉起一个 `pi --mode rpc` 子进程，把聊天流转发给浏览器；子代理、会议等功能由插件通过通用接口显示，pi-pane 本身不实现这些业务。
 
@@ -635,7 +635,7 @@ pi-pane 不使用 Cookie，也不在磁盘上保存访问凭证。
 | `GET /api/plugins/:source/sessions/:id/history` | 查询参数 `before`、`limit`（默认 50，最多 200）；返回 `HistoryPage`。 |
 | `POST /api/plugins/:source/sessions/:id/send` | `{ connectionId, idempotencyKey, input, expectedRevision? }`；返回 `SendResult`。 |
 | `POST /api/plugins/:source/sessions/:id/abort` | `{ connectionId, clearQueue: true, expectedRevision? }`；返回 `AbortResult`。 |
-| `GET /api/plugins/:source/panels/:id` | 可选查询参数 `nodeId`；返回声明式 `PanelContent`，不加载插件前端代码。 |
+| `GET /api/plugins/:source/panels/:id` | 可选查询参数 `nodeId`；timeline 加载更多时另带 `before`（上一次内容的 `beforeCursor`）和可选的 `limit`（1–200，默认 50），不带 `before` 时不能带 `limit`，参数无效返回 400 `invalidPanelPage`。返回声明式 `PanelContent`，不加载插件前端代码；内容按 plugin-api.md“面板”校验，无效时返回 502 `invalidPluginResult`。 |
 | `POST /api/plugins/:source/actions/:id/form` | `{ target? }`；返回 `{ form: FormSpec \| null }`，不进入待处理区。 |
 | `POST /api/plugins/:source/actions/:id/invoke` | `{ connectionId, idempotencyKey, target?, input?, formId?, formRevision? }`；返回 `ActionResult`。 |
 | `GET /api/forms`、`GET /api/plugins/:source/forms` | 返回全部或某个插件的 `{ forms }`，以 `(source, id)` 隔离，组内按 `(createdAt, id)` 排序。 |
@@ -666,10 +666,10 @@ pi-pane 不使用 Cookie，也不在磁盘上保存访问凭证。
 | `lib/plugin-session.ts` | 打开的插件节点：按 `open` 取快照、按 `subscribe` 订阅，`resync` 后重取；取快照失败时按 1 秒起、最长 10 秒的退避间隔重试。每次打开对应一个控制对象，旧节点的请求返回后不作用于之后打开的节点。已打开的视图跟随节点能力变化：撤销 `open` 时取消订阅并只显示节点信息和面板，补上 `open` 时取快照；撤销 `subscribe` 只影响以后是否新建订阅，已建立的订阅保持到离开该节点，不补取快照（插件常在会话结束时撤销 `subscribe`，最终状态和最后几条输出晚于树更新到达，仍经这条订阅送来），之后的 `resync` 照常续订；补回 `subscribe` 时还没有订阅才从当前游标订阅，不重取快照；重取快照时，新快照的第一条在已加载的条目中就保留它之前已展开的更早历史（条目树只追加、`parentId` 不变，这些条目都是它的祖先），换了分支时不保留；`send` 能力变化时重取快照，插件只通过树节点改能力、不推 `pane_status` 时只读状态也随之更新；取快照期间（含首次打开）能力再次变化时，在途的快照可能早于这次变化，完成后再取一次。取快照在途时订阅送来的事件先存下：快照到达后按新游标应用，快照已包含的按重复忽略；取快照失败时直接应用到当前内容。同时撤销 `send` 和 `subscribe` 时重取的快照在途，最后几条输出和结束状态因此不丢。发送返回 `conflict` 时先结算（原文立即放回），同时重取快照；发送按钮等这份快照应用后才恢复可用，重发带上最新的 `controlRevision`，重取失败时提示并允许重发。停止只依赖 `abort`，没有 `open` 的节点也能停止 |
 | `components/Sidebar.tsx` | 待处理区、合并后的会话树、“＋”菜单、节点右键菜单、侧栏面板、拖动调整宽度（240–480px，保存在 localStorage；视口不超过 760px 时侧栏是固定 280px 的浮层，不显示拖动手柄）。点击会话打开会话视图；点击分组展开或折叠，有适用的节点面板时同时打开；点击资源打开适用的面板。没有名称、首条文本标题为空的主会话显示“（空会话）” |
 | `components/PluginSession.tsx` | 插件会话视图：面包屑、标题栏动作（最多 3 个，其余在“⋯”菜单）、输入框或只读条、停止（节点声明 `abort` 且会话没有结束时提供，含排队中的任务）。输入框的草稿、在途提交、待放回记录和提示与主会话共用（`components/ComposerDrafts.tsx`，见“取回草稿的交付”），会话 id 换成 `pluginDraftScope(来源, 节点 id)`。提交前把文字登记为在途提交，再清空输入框。`composer` 动作和普通发送（`sessions.send`）按同一个操作对象结算，规则与主会话一致：只有确定送达（`accepted`、动作 `ok`）时丢弃在途记录；确定没有执行（被拒、失败、控制状态冲突、放弃了后续表单）时原样放回；处理中、服务端等待插件超时、断网、浏览器超时时放回并标记为无法确认是否已经发送，另留“查询结果”：查到已送达时提示用户删去放回的文字，查到没有执行时只提示结果。首次结果回来前刷新或关闭页面时，在途记录由下次挂载该节点输入框的标签页按无法确认放回。代价是插件最终受理时输入框里多出一份原文，由用户删除。停止清出的文字放回该节点的输入框；从只读条停止时存成该节点的待放回记录，节点开放输入、输入框挂载时出现 |
-| `components/Panels.tsx` | 面板内容的内置渲染；节点面板（插件节点和主会话共用）；“详情”开关按浏览器记住，视口小于 1100px 时面板是从右侧滑出的抽屉 |
+| `components/Panels.tsx` | 面板内容的内置渲染；节点面板（插件节点和主会话共用）；“详情”开关按浏览器记住，视口小于 1100px 时面板是从右侧滑出的抽屉。重新拉取失败时保留已显示的内容，在上方提示错误 |
+| `components/StepsPanel.tsx` | `steps` 面板：标题、`current / total` 进度条、各步的状态符号和文字（待开始、进行中、已完成、失败、已跳过）、时间；`detail` 按 Markdown 渲染；带 `nodeId` 的步骤点击后打开节点 |
+| `components/TimelinePanel.tsx`、`lib/timeline.ts` | `timeline` 面板：首次显示最新一段并滚到底部；顶部“加载更早的条目”按插件给的游标每次取 50 条，加载后原来看到的条目位置不变，失败或超时时保留已加载的条目并显示“重试”；`panelChanged` 后只重取最新一段，按 plugin-api.md“面板”的规则合并；新条目到达时离底部不到 40px 就跟随到底部，否则位置不变并显示“N 条新条目”；引用指向已加载的条目时点击跳转。面板和节点改变时状态重新开始 |
 | `components/PluginDialogs.tsx` | 表单弹窗、页面顶部横幅（默认紧凑，超过 3 条时只显示前 2 条插件横幅和“另有 N 条横幅”，`source` 为 `pane` 的横幅始终显示，规则在 `lib/plugin-state.ts` 的 `visibleBanners`）、右上角通知与待查询的操作 |
-
-M3 不渲染 `timeline` 和 `steps` 两类面板，和不认识的类型一样显示“此面板需要更新的 pi-pane”。
 
 ## pane-bridge
 
