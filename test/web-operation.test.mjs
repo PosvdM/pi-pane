@@ -12,7 +12,7 @@ function harness(steps, { text = "原文", box = "" } = {}) {
   const host = {
     show: (entry) => entries.set(entry.key, entry),
     hide: (key) => entries.delete(key),
-    toast: (message, level = "info") => toasts.push([level, message]),
+    toast: (message, level = "info", sticky = false) => toasts.push(sticky ? [level, message, "sticky"] : [level, message]),
   };
   const attempt = async (query) => {
     const step = steps[sent.length]; sent.push({ step, query });
@@ -49,7 +49,7 @@ test("pending → 查询 accepted：结束，提示删去放回的文字", async
   assert.equal(h.input.restores, 1);
   assert.equal(await h.query(), "done");
   assert.equal(h.input.restores, 1); assert.equal(h.entries.size, 0);
-  assert.deepEqual(h.toasts, [["info", "已送达，请删去输入框里放回的文字"]]);
+  assert.deepEqual(h.toasts, [["info", "已送达，请删去输入框里放回的文字", "sticky"]], "需要用户处理，不自动消失");
   assert.equal(await h.op.run(), "done", "结束后不再发请求"); assert.equal(h.sent.length, 2);
 });
 
@@ -73,7 +73,7 @@ test("首发断网 → 查询 accepted：提示删去放回的文字", async () 
   await h.op.run();
   assert.equal(await h.query(), "done");
   assert.equal(h.input.restores, 1); assert.equal(h.entries.size, 0);
-  assert.deepEqual(h.toasts, [["info", "已留言"], ["info", "已送达，请删去输入框里放回的文字"]]);
+  assert.deepEqual(h.toasts, [["info", "已留言"], ["info", "已送达，请删去输入框里放回的文字", "sticky"]]);
 });
 
 test("查询失败（断网、请求被拒）只说明这次查询没有成功：不结算、入口与状态不变，之后仍可查到结果", async () => {

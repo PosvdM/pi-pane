@@ -1,6 +1,6 @@
 // 侧栏：待处理区、主会话与插件节点合并的会话树、侧栏面板（architecture.md“会话列表”，plugin-api.md“会话树”“持久表单”“面板”）。
 // 列表由服务端推送的会话树驱动：主会话树（source = "pane"）的变更经 WebSocket 推来，不依赖当前会话的事件。
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { sidebarOpen } from "../lib/actions.ts";
 import { nodeLabel, openFromResult, openNode, openNodeById } from "../lib/navigate.ts";
 import { closePluginView, pluginView } from "../lib/plugin-session.ts";
@@ -8,6 +8,7 @@ import { clampSidebar, SIDEBAR_MAX, SIDEBAR_MIN } from "../lib/plugin-state.ts";
 import { formBusy, formKey, forms, openForm, panelKey, panelState, runAction, sortedForms } from "../lib/plugin-ui.ts";
 import { actionSpec, pluginName, plugins } from "../lib/plugins.ts";
 import { current, openFile } from "../lib/session.ts";
+import { localSessions, recordsChanged } from "../lib/restored.ts";
 import { useStore } from "../lib/store.ts";
 import { awaitingParent, findNode, loadChildren, reloadAll, treeStatus, trees } from "../lib/tree.ts";
 import { childrenAcross, hiddenChildren, orphanHistory, unassigned } from "../lib/tree-state.ts";
@@ -48,6 +49,8 @@ export function nodeActions(node: TreeNode) {
 
 interface Ctx {
   activeId: string | null;
+  /** 在本浏览器中有草稿、待放回记录或提示的会话 id（restored.ts 的 localSessions）。 */
+  local: ReadonlySet<string>;
   pending: Map<string, number>;
   allTrees: Map<string, SourceTree>;
   setMenu: (menu: Menu | null) => void;
@@ -98,10 +101,13 @@ function NodeRow({ node, depth, ctx, ancestors = new Set() }: { node: TreeNode; 
   );
 }
 
-/** 主会话只显示已写入存储、已有消息或当前打开的；尚未写入的空会话不占位置。 */
-function visibleMain(node: TreeNode, activeId: string | null): boolean {
+/**
+ * 主会话只显示已写入存储、已有消息、当前打开的，或在本浏览器中有草稿或取回记录的；尚未写入、也没有这些记录的空会话不占位置。
+ * 例如冷启动的第一条消息被拒绝后用户切到了别的会话或关闭了页面：新会话还没有存档，消息按服务端记录的去向放进它的待放回记录，用户从侧栏回到它。
+ */
+function visibleMain(node: TreeNode, ctx: Ctx): boolean {
   const info = (node as TreeNode & { paneSession?: PaneSessionNodeInfo }).paneSession;
-  return node.kind === "session" && (!info || info.stored || (node.messageCount ?? 0) > 0 || node.id === activeId);
+  return node.kind === "session" && (!info || info.stored || (node.messageCount ?? 0) > 0 || node.id === ctx.activeId || (!!node.sessionRef && ctx.local.has(node.sessionRef.id)));
 }
 
 /**
@@ -110,7 +116,7 @@ function visibleMain(node: TreeNode, activeId: string | null): boolean {
  */
 function Project({ group, ctx }: { group: TreeNode; ctx: Ctx }) {
   const rows = childrenAcross(ctx.allTrees, group.id)
-    .filter((n) => n.source === "pane" ? visibleMain(n, ctx.activeId) : !unassigned(ctx.allTrees, n, awaitingParent));
+    .filter((n) => n.source === "pane" ? visibleMain(n, ctx) : !unassigned(ctx.allTrees, n, awaitingParent));
   const history = hiddenChildren(ctx.allTrees, group);
   const name = group.title.split(/[\\/]/).filter(Boolean).pop() ?? group.title;
   if (!rows.length && !history.count && !history.unknown) return null;
@@ -268,7 +274,11 @@ export function Sidebar() {
   // 表单 Map 原地修改，每次渲染重新统计。
   const pending = new Map<string, number>();
   for (const form of formMap.values()) if (form.nodeId) pending.set(form.nodeId, (pending.get(form.nodeId) ?? 0) + 1);
-  const ctx: Ctx = { activeId, pending, allTrees, setMenu };
+  const records = useStore(recordsChanged); const [otherTabs, setOtherTabs] = useState(0);
+  // 其他标签页写入的记录经 storage 事件得知。
+  useEffect(() => { const changed = (event: StorageEvent) => { if (event.key?.startsWith("pi-pane.")) setOtherTabs((n) => n + 1); }; addEventListener("storage", changed); return () => removeEventListener("storage", changed); }, []);
+  const local = useMemo(() => localSessions(localStorage), [records, otherTabs]);
+  const ctx: Ctx = { activeId, local, pending, allTrees, setMenu };
   const pane = allTrees.get("pane");
   const projects = pane ? pane.children(null).filter((n) => n.id.startsWith("pane:project:")).sort((a, b) => {
     // 项目按其中最新会话的修改时间排列。
@@ -307,13 +317,14 @@ export function Sidebar() {
       <div class="session-list" data-testid="session-list">
         {errors.map(([source, s]) => <div key={source} class="error-text pad" data-testid="tree-error">{source === "pane" ? "" : pluginName(source) + "："}{s.error}</div>)}
         {empty && !loading && !errors.length && <div class="muted pad">还没有会话。</div>}
-        {projects.map((group) => <Project key={group.id} group={group} ctx={ctx} />)}
+        {/* 插件的根节点排在项目分组之前，位置不随会话数量下移（plugin-api.md“渲染”）。 */}
         {[...roots.entries()].map(([source, nodes]) => (
           <div key={source} class="project" data-testid="plugin-roots">
             <div class="project-head" title={`${pluginName(source)} 的节点`}><span class="project-name">{pluginName(source)}</span></div>
             {nodes.map((node) => <NodeRow key={node.id} node={node} depth={0} ctx={ctx} />)}
           </div>
         ))}
+        {projects.map((group) => <Project key={group.id} group={group} ctx={ctx} />)}
         {(orphans.length > 0 || orphanMore.count > 0 || orphanMore.unknown) && (
           <div class="project" data-testid="unassigned">
             <div class="project-head" title="所属主会话已不在列表中的插件节点"><span class="project-name">未归属</span></div>

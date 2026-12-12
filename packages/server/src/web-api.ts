@@ -85,6 +85,8 @@ export interface PaneQueryResults {
 export interface PaneSessionView extends SessionSnapshot {
   cwd: string;
   sessionFile: string;
+  // 会话视图标题栏的标题：会话名称，没有名称时为首条文本标题，与会话列表和主会话树取同一来源；两者都为空时为空字符串。
+  title: string;
   hosted: boolean;
   state?: PaneSessionState;        // 托管后最近一次读取的状态
   projectTrusted?: boolean;        // pane-bridge 报告的实际信任结果
@@ -95,6 +97,13 @@ export interface PaneOpenResult extends PaneSessionView {
   heldBy?: string;                 // 写锁持有者，如 "pi-agora"
   warning?: "recentModification";
 }
+
+/**
+ * GET /api/requests/:requestId 的响应：控制请求的去向（architecture.md“会话切换”）。sessionId 是请求最后落到的会话，
+ * 请求引起会话切换（冷启动的发送、new_session、fork、clone）时是切换到的会话；settled 表示请求已结束，并且不会再引起切换。
+ * 服务端没有这个请求的记录（不是控制请求、没收到、已过期或服务端重启过）时 sessionId 为 null、settled 为 true，浏览器按发起请求的会话处理。
+ */
+export interface PaneRequestLanding { sessionId: string | null; settled: boolean }
 
 /** POST /api/sessions/:id/control 的请求。命令名沿用 development.md 的控制命令表。 */
 export type PaneControlCommand =

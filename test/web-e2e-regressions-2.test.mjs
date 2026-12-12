@@ -303,6 +303,46 @@ test("N4 Chrome A 的 409 控制回包晚于导航 B 时不弹确认、不重取
   } finally { forward.release(); deliver.release(); await page.unrouteAll({ behavior: "wait" }); }
 });
 
+test("第三轮 P2：A 的 409 已到、结算时的去向查询期间导航到 B，查询返回后不在 B 弹 A 的重发确认", { timeout: 90_000 }, async t => {
+  const s = await setup(t, replyScript("预热完成"), { allowedErrors: conflictErrors }); if (!s) return;
+  const { page } = s;
+  const b = await create(s, "结算乙");
+  const a = await create(s, "结算甲");
+  const other = await secondTab(s);
+  const forward = latch(); const landing = latch(); let captured; let rejected; let reloaded = false; let held = false;
+  const text = "结算期间切走";
+  await page.route("**/api/sessions/*/control", async route => {
+    captured ??= route.request().postDataJSON();
+    await forward.promise;
+    const response = await route.fetch();
+    rejected = { status: response.status(), body: await response.json() };
+    await route.fulfill({ response });
+  });
+  // 409 之后页面重取 A 的快照，再结算这次提交（查询去向）：只扣住重取之后的去向查询。
+  page.on("request", request => { if (rejected && request.url().endsWith(`/api/sessions/${a.ref.id}/snapshot`)) reloaded = true; });
+  await page.route("**/api/requests/*", async route => {
+    if (!reloaded || !route.request().url().endsWith("/" + captured?.requestId)) { await route.continue(); return; }
+    held = true; await landing.promise; await route.continue().catch(() => {});
+  });
+  try {
+    await settled(page);
+    await dispatch(page, text); await until(() => captured);
+    await dispatch(other, "/thinking high"); await cleared(other);
+    forward.release(); await until(() => rejected);
+    assert.equal(rejected.body.error, "revisionChanged");
+    await until(() => held, 15_000);
+    await choose(page, b);
+    landing.release();
+    await page.waitForTimeout(1_000); await settled(page);
+    assert.equal(await byId(page, "chat").getAttribute("data-session-id"), b.ref.id);
+    assert.equal(await byId(page, "choice-dialog").count(), 0, "不得在 B 显示 A 的重发确认");
+    assert.equal(await byId(page, "composer").innerText(), "", "B 的输入框不变");
+    assert.equal(hasUser(await readSession(b.sessionFile), text), false);
+    // A 的消息放回 A：A 的输入框此时挂载在另一个标签页，由它取走。
+    await until(async () => (await byId(other, "composer").innerText()) === text, 15_000);
+  } finally { forward.release(); landing.release(); await page.unrouteAll({ behavior: "wait" }); }
+});
+
 test("草稿初始化 Chrome 连续五次新建会话后立即 fill 和 Enter 均发送并落盘", { timeout: 120_000 }, async t => {
   const s = await setup(t, replyScript("快速发送完成")); if (!s) return;
   const { page, fixture } = s;

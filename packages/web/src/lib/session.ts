@@ -1,14 +1,16 @@
 // 当前打开的会话：取快照、订阅事件、发送控制命令、处理冲突与会话替换。
 import { api, ApiError, newId } from "./api.ts";
 import { apply, fromSnapshot, prependHistory, type Entry, type ModelState } from "./session-model.ts";
-import { deliverRestored } from "./restored.ts";
+import { deliverRestored, recoverFlights } from "./restored.ts";
+import { Follower, LANDING_TIMEOUT_MS } from "./switches.ts";
+import { ownTab } from "./tab.ts";
 import { closePluginView } from "./plugin-session.ts";
 import { awaitSaved, claimSaved, recordDrafts } from "./saved-drafts.ts";
 import { Store } from "./store.ts";
 import { ask, emptyUi, extensionUi, toast } from "./ui-state.ts";
 import * as ws from "./ws.ts";
 import type {
-  DraftNode, PaneCommand, PaneControlCommand, PaneControlResult, PaneOpenResult, PaneQueryResults, PaneQueryType,
+  DraftNode, PaneCommand, PaneControlCommand, PaneControlResult, PaneOpenResult, PaneQueryResults, PaneQueryType, PaneRequestLanding,
   PaneSessionStats, PaneSessionView,
 } from "./types.ts";
 
@@ -33,11 +35,50 @@ let reloading: { id: string; nav: number; promise: Promise<void> } | null = null
 /** 导航代次：每次打开会话加 1，只有最后一次导航的响应能写入当前会话。 */
 let nav = 0;
 const retiredEpochs = new Set<string>();
-/** 本标签页发起了会切换会话的操作（首次发送、/new、/fork、/clone）：截止时间前收到替换事件时自动跟随。 */
-let followUntil = 0;
-/** 跟随窗口所属的导航代次；离开该导航后窗口失效。 */
-let followNav = -1;
-const FOLLOW_WINDOW_MS = 15000;
+/** 本标签页的 tabId；尚未确定时为 null。 */
+function tabOrNull(): string | null { try { return ownTab(); } catch { return null; } }
+/** sessionStorage；不可用时为 null。 */
+function sessionStore(): Storage | null { try { return sessionStorage; } catch { return null; } }
+
+/** 查询控制请求的去向（GET /api/requests/:requestId），超过 LANDING_TIMEOUT_MS 按网络错误结束。 */
+function landingOf(requestId: string): Promise<PaneRequestLanding> {
+  return api<PaneRequestLanding>(`/api/requests/${encodeURIComponent(requestId)}`, undefined, AbortSignal.timeout(LANDING_TIMEOUT_MS));
+}
+
+/**
+ * 本页发出的控制请求按服务端记录的去向跟随（switches.ts 的 Follower，architecture.md“会话切换”）：每个控制请求都登记，
+ * 去向与页面所在的会话不同就打开去向；用户手动导航后不再被它带走。
+ */
+const follower = new Follower({ storage: sessionStore(), tab: tabOrNull, nav: () => nav, open: (id) => open(id), landing: landingOf });
+
+/** 结果是否仍属于用户正在看的视图：导航代次仍是发起时的 origin，或是本页因这次请求跟随会话切换后的代次。 */
+export function stillHere(requestId: string, origin: number): boolean { return follower.stillHere(requestId, origin); }
+/** 本页是否已因这次请求跟随到另一个会话。 */
+export function followedFor(requestId: string): boolean { return follower.followed(requestId); }
+
+/**
+ * restored.ts 的 Landing：请求最后落到的会话；服务端没有这个请求的记录时为 null。请求仍可能切换会话（settled 为 false）、网络错误或超时时抛错，由调用方稍后再查。
+ */
+export async function requestLanding(requestId: string): Promise<string | null> {
+  const landing = await landingOf(requestId);
+  if (!landing.settled) throw new ApiError(0, "unsettled", "请求仍可能切换会话");
+  return landing.sessionId;
+}
+
+let recoverTimer: ReturnType<typeof setTimeout> | undefined; let recoverDue = Infinity;
+/**
+ * 取回已无页面等待结果的在途提交，按服务端记录的去向放回（restored.ts 的 recoverFlights）。页面启动、输入框挂载和发送页查不到去向时调用；
+ * 有记录的锁仍被持有或去向未定时，按返回的时间再查。每次调用都扫描：正在处理的记录由 recoverFlights 跳过，一条记录的查询不挡住其他记录。
+ */
+export function recoverNow(): void {
+  void recoverFlights(localStorage, requestLanding).then((wait) => {
+    if (wait === null) return;
+    const due = Date.now() + wait + 50;
+    if (recoverTimer !== undefined && recoverDue <= due) return;
+    clearTimeout(recoverTimer); recoverDue = due;
+    recoverTimer = setTimeout(() => { recoverTimer = undefined; recoverDue = Infinity; recoverNow(); }, wait + 50);
+  }, () => {});
+}
 /** 控制请求遇到网络错误时，用同一 requestId 重试的最长时间。 */
 const NETWORK_RETRY_MS = 120000;
 
@@ -73,9 +114,7 @@ function onEvent(id: string, record: Parameters<typeof apply>[1]): void {
   if (result === "resync") { void reload(); return; }
   if (result !== "applied") return;
   const event = record.event as any;
-  if (event.type === "pane_session_replaced") {
-    if (Date.now() < followUntil && followNav === nav) { followUntil = 0; void open(event.newRef.id); return; }
-  }
+  if (event.type === "pane_session_replaced") follower.replaced();
   // 写者退出后不能再查询运行态；先重取快照，避免托管标志更新前发送统计或状态查询。
   if (event.type === "pane_status" && event.readonly === true && state.model.view.hosted) {
     clearTimeout(stateTimer);
@@ -138,6 +177,8 @@ export function reload(): Promise<void> {
 /** 打开已登记的会话（按会话 id）。 */
 export async function open(id: string): Promise<void> {
   const mine = ++nav;
+  // 本标签页在这个会话上、还没结算的请求（内存中没有，即页面刷新过）；其他失效的登记在这里删除。
+  const resume = follower.opening(id);
   closePluginView();
   current.set({ id, model: null, loading: true });
   try {
@@ -146,6 +187,8 @@ export async function open(id: string): Promise<void> {
     setModel(id, view);
     attach(id);
     void refreshAuxiliary();
+    // 页面在请求结算之前刷新过：按服务端记录的去向继续跟随，例如冷启动后刷新页面。
+    for (const requestId of resume) void follower.resume(requestId);
   } catch (error) {
     if (nav !== mine) return;
     if (error instanceof ApiError && error.status === 404) {
@@ -161,6 +204,7 @@ export async function open(id: string): Promise<void> {
 /** 主界面卸载或打开插件节点时：导航代次加一，取消订阅并清空当前会话，在途的打开、重取和控制结果不再改动视图。 */
 export function detach(): void {
   nav++;
+  follower.opening(null);
   cancelReloadRetry(); reloadRetry = null;
   unsubscribe?.(); unsubscribe = null;
   current.set(null);
@@ -169,6 +213,7 @@ export function detach(): void {
 /** 从会话列表打开，或在项目目录下新建（sessionFile 省略）。 */
 export async function openFile(cwd: string, sessionFile?: string, fork = false): Promise<void> {
   const mine = ++nav;
+  follower.opening(null);
   closePluginView();
   current.set({ id: "", model: null, loading: true });
   try {
@@ -247,14 +292,16 @@ export function outcomeUnknown(error: ApiError): boolean {
  * 发送一条控制命令。等待到期返回 pending 时，用同一 requestId 和同一内容重复提交，直到得到最终结果。
  * onBody 在第一次提交之前收到完整请求体。
  */
-export async function control(command: PaneControlCommand, draft?: DraftNode[], onBody?: (body: { requestId: string }) => void): Promise<ControlOutcome> {
+export async function control(command: PaneControlCommand, draft?: DraftNode[], onBody?: (body: { requestId: string }) => void, requestId = newId()): Promise<ControlOutcome> {
   const state = current.get(); const model = state?.model;
   if (!state || !model) return { ok: false, error: new ApiError(0, "noSession", "没有打开的会话") };
+  // 请求始终发往发起时的会话 id（服务端按 requestId 去重）。每个请求都先登记，不按类型挑选：哪些请求会冷启动、会切换会话由服务端判断。
+  // 得到结果时（以及替换事件到达时）按服务端记录的去向跟随；结果是否仍属于用户正在看的视图见 stillHere。
   const id = state.id; const mine = nav;
-  const body = { requestId: newId(), expectedEpoch: model.view.cursor.epoch, expectedRevision: model.view.controlRevision ?? 0, command, ...(draft ? { draft } : {}) };
+  const here = () => stillHere(requestId, mine);
+  const body = { requestId, expectedEpoch: model.view.cursor.epoch, expectedRevision: model.view.controlRevision ?? 0, command, ...(draft ? { draft } : {}) };
   onBody?.(body);
-  const switching = ["new_session", "fork", "clone"].includes(command.type) || (!model.view.hosted && ["prompt", "steer", "follow_up"].includes(command.type));
-  if (switching) { followUntil = Number.MAX_SAFE_INTEGER; followNav = mine; }
+  follower.track(requestId, id, mine);
   const giveUp = Date.now() + NETWORK_RETRY_MS; let warned = false; let delay = 500;
   try {
     for (;;) {
@@ -268,12 +315,11 @@ export async function control(command: PaneControlCommand, draft?: DraftNode[], 
         continue;
       }
       if (result.status === "pending") { await new Promise((r) => setTimeout(r, 1000)); continue; }
+      await follower.follow(requestId);
       // 用户已经导航到其他会话：结果只返回给调用方，不再修改当前视图。
-      if (nav !== mine) return { ok: true, result };
+      if (!here()) return { ok: true, result };
       if (result.status === "accepted") {
-        const next = result.snapshot.ref.id;
-        if (next !== id && current.get()?.id === id) { followUntil = 0; await open(next); }
-        else if (current.get()?.id === id && current.get()?.model) {
+        if (result.snapshot.ref.id === id && current.get()?.id === id && current.get()?.model) {
           const live = current.get()!.model!;
           // 响应中的快照可能落后于已收到的事件；只取更新的 revision 和托管状态。
           if ((result.snapshot.controlRevision ?? 0) > (live.view.controlRevision ?? 0) && result.snapshot.cursor.epoch === live.view.cursor.epoch) live.view.controlRevision = result.snapshot.controlRevision;
@@ -290,15 +336,14 @@ export async function control(command: PaneControlCommand, draft?: DraftNode[], 
   } catch (error) {
     let failure = error instanceof ApiError ? error : new ApiError(0, "unknown", String(error));
     if (failure.code === "network" || failure.code === "invalidResponse") failure = new ApiError(0, "network", "网络中断，这次操作可能已经执行。请在连接恢复后查看会话，再决定是否重发");
+    // 冷启动的请求失败（例如 pi 启动后拒绝了这条消息或命令）时会话可能已经切换。
+    await follower.follow(requestId);
     // 已导航时保留原错误，供调用方判断这次操作是否可能已经执行。
-    if (nav !== mine) return { ok: false, error: Object.assign(new ApiError(0, "navigated", "已切换到其他会话，原操作未完成，请回到原会话查看"), { cause: failure }) };
+    if (!here()) return { ok: false, error: Object.assign(new ApiError(0, "navigated", "已切换到其他会话，原操作未完成，请回到原会话查看"), { cause: failure }) };
     if (failure.code === "epochChanged") { await reload(); }
     else if (failure.code === "revisionChanged") { await reload(); }
     else if (failure.code === "rpcResultUnknown") { await reload(); }
     return { ok: false, error: failure };
-  } finally {
-    // 进程内切换的重绑定可能晚于控制响应：响应后仍在一段时间内自动跟随替换事件。
-    if (switching && followUntil) followUntil = Date.now() + FOLLOW_WINDOW_MS;
   }
 }
 
@@ -318,10 +363,10 @@ export async function stopRun(): Promise<void> {
  * 发送停止或关闭，得到结果后把清出的排队消息放回发起请求时所在会话的输入框（restoreCleared）。
  * 等待结果期间，这次请求对应的服务端记录不在本页的待取回条中显示。
  */
-async function clearing(sessionId: string, command: Extract<PaneControlCommand, { type: "stop" | "close" }>): Promise<ControlOutcome> {
+async function clearing(sessionId: string, command: Extract<PaneControlCommand, { type: "stop" | "close" }>, requestId?: string): Promise<ControlOutcome> {
   let release = () => {}; const owner = nav;
   try {
-    const outcome = await control(command, undefined, (body) => { release = awaitSaved(body.requestId); });
+    const outcome = await control(command, undefined, (body) => { release = awaitSaved(body.requestId); }, requestId);
     if (outcome.ok && outcome.result.status === "done") await restoreCleared(sessionId, command.type, outcome.result, () => nav === owner);
     return outcome;
   } finally { release(); }
@@ -360,11 +405,14 @@ export async function restart(): Promise<void> {
   if (!outcome.ok) toast(outcome.error.message, "error");
 }
 
-/** 关闭会话。返回 ok：已关闭；failed：失败或用户取消；unknown：无法确认是否已关闭。 */
-export async function closeSession(): Promise<"ok" | "failed" | "unknown"> {
+/**
+ * 关闭会话。返回 ok：已关闭；failed：失败或用户取消；unknown：无法确认是否已关闭。
+ * requestId：输入框的 /quit 传入这次提交的 id，第一个关闭请求用它。用户确认保活后重发的请求内容不同，另用新 id。
+ */
+export async function closeSession(requestId?: string): Promise<"ok" | "failed" | "unknown"> {
   const state = current.get(); if (!state?.model) return "failed";
   const owner = nav;
-  let outcome = await clearing(state.id, { type: "close" });
+  let outcome = await clearing(state.id, { type: "close" }, requestId);
   if (!outcome.ok && outcome.error.code === "holdsConfirmation") {
     const holds = current.get()?.model?.view.holds.map((h) => `· ${h.reason}（${h.source}）`).join("\n") ?? "";
     const answer = await ask("关闭会话", `会话仍被保活：\n${holds}\n仍要关闭吗？`, [{ label: "取消", value: "cancel" }, { label: "关闭", value: "ok", danger: true }]);

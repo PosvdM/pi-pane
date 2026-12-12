@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { prependDrafts } from "../packages/web/src/lib/draft.ts";
 import {
   ADOPT_SETTLE_MS, FLIGHT_GRACE_MS, FLIGHT_STALE_MS, addNotice, adoptDrafts, attachComposer, batchPrefix, beginSubmit, clearNotice, deliverRestored, draftKey, draftPrefix, encodeId,
-  finishSubmit, flightPrefix, FLIGHT_HELD_RECHECK_MS, legacyDraftKey, legacyLock, loadDraft, loadNotice, noticeKey, recoverFlights, saveDraft, takePending, unsavedSessions, watchOwner,
+  finishSubmit, flightPrefix, FLIGHT_HELD_RECHECK_MS, LANDING_RETRY_MAX_MS, legacyDraftKey, legacyLock, loadDraft, loadNotice, localSessions, noticeKey, recoverFlights, saveDraft, settleSubmit,
+  takePending, unsavedSessions, watchOwner,
 } from "../packages/web/src/lib/restored.ts";
 import { tabLock } from "../packages/web/src/lib/tab.ts";
 
@@ -30,6 +31,8 @@ const sure = (nodes) => ({ nodes, uncertain: false });
 const unsure = (nodes) => ({ nodes, uncertain: true });
 const batchKeys = (storage, id) => [...storage.items.keys()].filter((key) => key.startsWith(batchPrefix(id)));
 const flightKeys = (storage, id) => [...storage.items.keys()].filter((key) => key.startsWith(flightPrefix(id)));
+/** 服务端没有记录的去向查询：放回发起提交的会话。 */
+const noLanding = async () => null;
 /** 模拟输入框：deliver 把草稿放在现有内容之前，received 记录每次放回的草稿，messages 记录通知。 */
 function composer(onDeliver) {
   const box = { content: [], received: [], messages: [] };
@@ -260,7 +263,7 @@ test("在途提交：页面关闭后遗留的记录按结果无法确认放回�
   storage.setItem(youngKey, JSON.stringify({ at: now - 500, nodes: text("刚提交") }));
   storage.setItem(flightPrefix("A") + "300-bad", "{坏");
 
-  assert.equal(await recoverFlights(storage, "A", locks, now), Math.min(FLIGHT_HELD_RECHECK_MS, FLIGHT_GRACE_MS - 500), "保护期内和锁被持有的记录稍后再查");
+  assert.equal(await recoverFlights(storage, noLanding, locks, now), Math.min(FLIGHT_HELD_RECHECK_MS, FLIGHT_GRACE_MS - 500), "保护期内和锁被持有的记录稍后再查");
   assert.deepEqual(a.received, [[unsure(text("页面关闭时在途"))]]);
   assert.equal(storage.getItem(orphanKey), null);
   assert.notEqual(storage.getItem(otherKey), null);
@@ -268,16 +271,16 @@ test("在途提交：页面关闭后遗留的记录按结果无法确认放回�
   assert.equal(storage.getItem(flightPrefix("A") + "300-bad"), null, "损坏的记录清除");
   assert.equal(locks.requested.filter((k) => k === mine.key).length, 1, "本页面的记录不检查锁");
   // 再次检查不会重复放回。
-  await recoverFlights(storage, "A", locks, now);
+  await recoverFlights(storage, noLanding, locks, now);
   assert.equal(a.received.length, 1);
   finishSubmit(storage, mine, "sent");
   storage.removeItem(youngKey);
 
   // 锁被持有的记录：只重查，不取走。持有的页面正常结束（删除记录）后释放锁，不放回。
-  assert.equal(await recoverFlights(storage, "A", locks, now + FLIGHT_GRACE_MS), FLIGHT_HELD_RECHECK_MS);
+  assert.equal(await recoverFlights(storage, noLanding, locks, now + FLIGHT_GRACE_MS), FLIGHT_HELD_RECHECK_MS);
   assert.notEqual(storage.getItem(otherKey), null);
   storage.removeItem(otherKey); locks.held.delete(otherKey);
-  assert.equal(await recoverFlights(storage, "A", locks, now + FLIGHT_GRACE_MS), null);
+  assert.equal(await recoverFlights(storage, noLanding, locks, now + FLIGHT_GRACE_MS), null);
   assert.equal(a.received.length, 1);
   detach();
 
@@ -285,7 +288,7 @@ test("在途提交：页面关闭后遗留的记录按结果无法确认放回�
   const plain = new MemoryStorage();
   plain.setItem(flightPrefix("B") + "1000-old", JSON.stringify({ at: 1_000, nodes: text("很久以前") }));
   plain.setItem(flightPrefix("B") + "9000-new", JSON.stringify({ at: 9_000, nodes: text("不久以前") }));
-  assert.equal(await recoverFlights(plain, "B", null, 1_000 + FLIGHT_STALE_MS), 8_000);
+  assert.equal(await recoverFlights(plain, noLanding, null, 1_000 + FLIGHT_STALE_MS), 8_000);
   assert.equal(batchKeys(plain, "B").length, 1, "输入框未挂载时进入待放回记录");
   const b = composer(); const detachB = attachComposer("B", b.handle);
   takePending(plain, "B");
@@ -300,11 +303,11 @@ test("#17 在途提交：刷新时旧页面尚未释放锁的过期记录稍后�
   storage.setItem(key, JSON.stringify({ at: 1_000, nodes: text("刷新前在途") }));
   locks.held.add(key); // 旧页面尚未销毁，仍持有锁。
   const now = 1_000 + FLIGHT_GRACE_MS + 5_000;
-  assert.equal(await recoverFlights(storage, "A", locks, now), FLIGHT_HELD_RECHECK_MS, "已过保护期但锁被持有时仍要重查");
+  assert.equal(await recoverFlights(storage, noLanding, locks, now), FLIGHT_HELD_RECHECK_MS, "已过保护期但锁被持有时仍要重查");
   assert.deepEqual(a.received, []);
   assert.notEqual(storage.getItem(key), null);
   locks.held.delete(key); // 旧页面销毁，锁释放。
-  assert.equal(await recoverFlights(storage, "A", locks, now + FLIGHT_HELD_RECHECK_MS), null);
+  assert.equal(await recoverFlights(storage, noLanding, locks, now + FLIGHT_HELD_RECHECK_MS), null);
   assert.deepEqual(a.received, [[unsure(text("刷新前在途"))]]);
   assert.equal(storage.getItem(key), null);
   detach();
@@ -322,6 +325,180 @@ function adopter(storage, sessionId, tabId, initial = [], locks = null) {
   return box;
 }
 const tick = () => new Promise((resolve) => setImmediate(resolve));
+
+/** 按锁名串行的 Web Locks：同名请求依次执行，模拟两个标签页争用同一把锁。 */
+function serialLocks() {
+  const tails = new Map(); const requested = [];
+  return { requested, request(name, options, callback) {
+    if (typeof options === "function") callback = options;
+    requested.push(name);
+    const run = (tails.get(name) ?? Promise.resolve()).then(() => callback({ name }));
+    tails.set(name, run.catch(() => {}));
+    return run;
+  } };
+}
+
+/** 去向查询：landings 中按 requestId 给出去向；值为 Error 时抛出（网络错误或请求仍可能切换会话）。calls 记录每次查询。 */
+function landingTable(landings) {
+  const calls = [];
+  const landing = async (requestId) => { calls.push(requestId); const value = landings[requestId]; if (value instanceof Error) throw value; return value ?? null; };
+  return { calls, landing };
+}
+
+test("#42 带 requestId 的在途提交：没送达时按服务端记录的去向放回，记录不移动；送达时不查去向；服务端没有记录时放回发起提交的会话", async () => {
+  const storage = new MemoryStorage(); const locks = fakeLocks();
+  const { calls, landing } = landingTable({ R1: "B" });
+  const flight = beginSubmit(storage, "A", text("冷启动的第一条"), locks, "R1");
+  assert.equal(JSON.parse(storage.getItem(flight.key)).requestId, "R1", "在途记录带 requestId");
+  assert.ok(flight.key.startsWith(flightPrefix("A")), "记在发起提交的会话名下");
+  const b = composer(); const detachB = attachComposer("B", b.handle);
+  assert.equal(await settleSubmit(storage, flight, "failed", landing), "B");
+  assert.deepEqual(b.received, [[sure(text("冷启动的第一条"))]], "放回去向会话的输入框");
+  assert.deepEqual(flightKeys(storage, "A"), []); assert.deepEqual(flightKeys(storage, "B"), [], "记录没有迁到去向会话的名下");
+  assert.ok(!locks.held.has(flight.key), "放回后释放锁");
+  detachB();
+  // 去向会话的输入框没有挂载：存为它的待放回记录，侧栏据此列出它。
+  const away = beginSubmit(storage, "A", text("切走后被拒"), locks, "R1");
+  assert.equal(await settleSubmit(storage, away, "unknown", landing), "B");
+  assert.equal(batchKeys(storage, "B").length, 1); assert.deepEqual(batchKeys(storage, "A"), []);
+  assert.ok(localSessions(storage).has("B"));
+  const sent = beginSubmit(storage, "A", text("送达"), locks, "R2");
+  assert.equal(await settleSubmit(storage, sent, "sent", landing), null);
+  assert.deepEqual(calls, ["R1", "R1"], "送达时不查去向");
+  const unknown = beginSubmit(storage, "A", text("服务端没收到"), locks, "R3");
+  assert.equal(await settleSubmit(storage, unknown, "failed", landing), "A");
+  assert.equal(batchKeys(storage, "A").length, 1);
+  assert.deepEqual(flightKeys(storage, "A"), []);
+});
+
+test("#42 发送页查不到去向：把结果写进记录、释放锁，恢复时不等保护期，按去向放回并保留确定失败的结果", async () => {
+  const storage = new MemoryStorage(); const locks = fakeLocks();
+  const table = { R1: new Error("网络中断") }; const { landing } = landingTable(table);
+  const flight = beginSubmit(storage, "A", text("被拒的第一条"), locks, "R1");
+  assert.equal(await settleSubmit(storage, flight, "failed", landing), undefined, "交给恢复");
+  assert.deepEqual(JSON.parse(storage.getItem(flight.key)), { at: flight.at, nodes: text("被拒的第一条"), requestId: "R1", end: "failed" });
+  assert.ok(!locks.held.has(flight.key), "释放锁，恢复可以取得");
+  table.R1 = "B";
+  const b = composer(); const detachB = attachComposer("B", b.handle);
+  assert.equal(await recoverFlights(storage, landing, locks, flight.at + 1), null, "写明结果的记录不等保护期");
+  assert.deepEqual(b.received, [[sure(text("被拒的第一条"))]], "按确定失败放回，不标为无法确认");
+  assert.deepEqual(b.messages, [null]);
+  assert.deepEqual(flightKeys(storage, "A"), []);
+  detachB();
+});
+
+test("#42 恢复（P0）：发送页关闭后，有 requestId 的记录按去向放进新会话的待放回记录；去向未定时退避重查，间隔加倍、不超过上限", async () => {
+  const storage = new MemoryStorage(); const locks = fakeLocks();
+  const table = { R1: new Error("请求仍可能切换会话") }; const { calls, landing } = landingTable(table);
+  // 已关闭的发送页留下的记录：锁已释放，记在临时会话 A 名下。
+  const key = flightPrefix("A") + "1000-closed";
+  storage.setItem(key, JSON.stringify({ at: 1_000, nodes: text("关闭前发出"), requestId: "R1" }));
+  let now = 1_000 + FLIGHT_GRACE_MS;
+  const waits = [];
+  for (let i = 0; i < 8; i++) { const wait = await recoverFlights(storage, landing, locks, now); waits.push(wait); now += wait; }
+  assert.deepEqual(waits, [1_000, 2_000, 4_000, 8_000, 16_000, LANDING_RETRY_MAX_MS, LANDING_RETRY_MAX_MS, LANDING_RETRY_MAX_MS]);
+  assert.equal(calls.length, 8, "每次到期只查一次");
+  assert.equal(await recoverFlights(storage, landing, locks, now - 1), 1, "未到期时不查");
+  assert.equal(calls.length, 8);
+  assert.notEqual(storage.getItem(key), null, "去向未定时记录保留");
+  table.R1 = "B";
+  assert.equal(await recoverFlights(storage, landing, locks, now), null);
+  assert.equal(storage.getItem(key), null);
+  assert.deepEqual(batchKeys(storage, "A"), [], "不放回临时会话");
+  assert.equal(batchKeys(storage, "B").length, 1); assert.ok(localSessions(storage).has("B") && !localSessions(storage).has("A"), "侧栏列出新会话，不列临时会话");
+  const b = composer(); const detachB = attachComposer("B", b.handle);
+  takePending(storage, "B");
+  assert.deepEqual(b.received, [[unsure(text("关闭前发出"))]]);
+  detachB();
+});
+
+test("#42 两个页面（P2-6）：发送页等待时另一页面的恢复不取走记录，发送页按去向结算后只放回一次", async () => {
+  const storage = new MemoryStorage(); const locks = fakeLocks();
+  // 另一个标签页：同一份 localStorage 和 Web Locks，各自的模块状态（挂载的输入框、本页在途提交）。
+  const other = await import("../packages/web/src/lib/restored.ts?other-tab");
+  const { landing } = landingTable({ R1: "B" });
+  const flight = beginSubmit(storage, "A", text("只放回一次"), locks, "R1");
+  const b1 = composer(); const detach1 = attachComposer("B", b1.handle);
+  const b2 = composer(); const detach2 = other.attachComposer("B", b2.handle);
+  assert.equal(await other.recoverFlights(storage, landing, locks, flight.at + FLIGHT_GRACE_MS + 10_000), FLIGHT_HELD_RECHECK_MS, "发送页持锁：另一页面稍后重查");
+  assert.deepEqual(b2.received, []);
+  await settleSubmit(storage, flight, "failed", landing);
+  assert.equal(await other.recoverFlights(storage, landing, locks, flight.at + FLIGHT_GRACE_MS + 20_000), null);
+  assert.equal(b1.received.length + b2.received.length, 1, "只放回一次");
+  assert.deepEqual(b1.received, [[sure(text("只放回一次"))]]);
+  assert.deepEqual([...storage.items.keys()].filter((k) => k.startsWith("pi-pane.inflight.") || k.startsWith("pi-pane.restored.")), []);
+  detach1(); detach2();
+});
+
+test("#42 存储写满（P2-7）：在途记录只在内存中时照常结算；送达、放回后恢复不再取出", async () => {
+  const storage = new MemoryStorage(); const locks = fakeLocks();
+  const { landing } = landingTable({ R1: "B", R2: "B" });
+  storage.quota = 0;
+  const sent = beginSubmit(storage, "满A", text("已送达"), locks, "R1");
+  assert.equal(storage.getItem(sent.key), null, "写入失败，记录只在内存中");
+  await settleSubmit(storage, sent, "sent", landing);
+  const failed = beginSubmit(storage, "满A", text("被拒"), locks, "R2");
+  await settleSubmit(storage, failed, "failed", landing);
+  storage.quota = Infinity;
+  assert.equal(await recoverFlights(storage, landing, locks, Date.now() + FLIGHT_STALE_MS), null);
+  const b = composer(); const detachB = attachComposer("B", b.handle);
+  takePending(storage, "B");
+  assert.deepEqual(b.received, [[sure(text("被拒"))]], "被拒的消息只在去向会话放回一次，已送达的不再出现");
+  assert.equal(await recoverFlights(storage, landing, locks, Date.now() + FLIGHT_STALE_MS), null);
+  assert.equal(b.received.length, 1);
+  detachB();
+});
+
+test("#42 侧栏用的本地记录：有草稿、待放回记录或提示的会话 id（含需要编码的字符），不看在途提交", () => {
+  const storage = new MemoryStorage();
+  saveDraft(storage, "有.点", T1, text("草稿"));
+  deliverRestored(storage, "B", [sure(text("待放回"))]);
+  storage.setItem(flightPrefix("C") + "1-x", JSON.stringify({ at: 1, nodes: text("在途") }));
+  addNotice(storage, "D", 1);
+  saveDraft(storage, "E", T1, text("草稿")); saveDraft(storage, "E", T1, []);
+  assert.deepEqual([...localSessions(storage)].sort(), ["B", "D", "有.点"]);
+});
+
+test("第三轮 P2（写满）：发送页把结果写进共享记录时存储写满，共享副本按未写明结果处理，内存不另留一份，两页合计只放回一次", async () => {
+  const storage = new MemoryStorage(); const locks = fakeLocks();
+  const other = await import("../packages/web/src/lib/restored.ts?full-tab");
+  const table = { R1: new Error("网络中断") }; const { landing } = landingTable(table);
+  const flight = beginSubmit(storage, "满B", text("只放回一次"), locks, "R1");
+  assert.notEqual(storage.getItem(flight.key), null, "初次写入成功，共享存储中有副本");
+  // 再写入更长的值（加上 end）就超出配额。
+  storage.quota = [...storage.items].reduce((n, [k, v]) => n + k.length + v.length, 0);
+  assert.equal(await settleSubmit(storage, flight, "failed", landing), undefined, "查不到去向，交给恢复");
+  storage.quota = Infinity;
+  assert.equal(JSON.parse(storage.getItem(flight.key)).end, undefined, "共享副本仍是未写明结果的那份");
+  assert.ok(!unsavedSessions.get().has("满B"), "内存中没有另一份");
+  table.R1 = "满C";
+  const later = flight.at + FLIGHT_GRACE_MS + 1;
+  const c2 = composer(); const detach2 = other.attachComposer("满C", c2.handle);
+  assert.equal(await other.recoverFlights(storage, landing, locks, later), null, "另一页先取回");
+  const c1 = composer(); const detach1 = attachComposer("满C", c1.handle);
+  assert.equal(await recoverFlights(storage, landing, locks, later), null);
+  assert.equal(c1.received.length + c2.received.length, 1, "只放回一次");
+  assert.deepEqual(c2.received, [[unsure(text("只放回一次"))]], "结果退回未写明，按无法确认放回");
+  detach1(); detach2();
+});
+
+test("第三轮 P2（挂起）：一条记录的去向查询挂起时，其他记录照常取回；再次扫描跳过正在处理的记录，不重复查询", async () => {
+  const storage = new MemoryStorage(); const locks = fakeLocks();
+  let resolveHung; const calls = [];
+  const landing = (requestId) => { calls.push(requestId); return requestId === "R1" ? new Promise((resolve) => { resolveHung = resolve; }) : Promise.resolve("挂D"); };
+  storage.setItem(flightPrefix("挂A") + "1000-a", JSON.stringify({ at: 1_000, nodes: text("挂起的"), requestId: "R1" }));
+  storage.setItem(flightPrefix("挂C") + "1000-c", JSON.stringify({ at: 1_000, nodes: text("照常取回"), requestId: "R2" }));
+  const now = 1_000 + FLIGHT_GRACE_MS;
+  let first = false; const scan = recoverFlights(storage, landing, locks, now).then((wait) => { first = true; return wait; });
+  for (let i = 0; i < 20 && !batchKeys(storage, "挂D").length; i++) await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.equal(batchKeys(storage, "挂D").length, 1, "R2 不等 R1 的查询");
+  assert.equal(first, false, "R1 的查询仍挂起");
+  assert.equal(await recoverFlights(storage, landing, locks, now), null, "再次扫描立即返回");
+  assert.deepEqual(calls.filter((id) => id === "R1"), ["R1"], "正在处理的记录不重复查询");
+  resolveHung("挂B");
+  assert.equal(await scan, null);
+  assert.equal(batchKeys(storage, "挂B").length, 1);
+});
 
 test("草稿按标签页分键：每页只读写自己的键，保存直接写入、空草稿删除；会话 id 编码后作前缀，与旧版共用键不会相同", () => {
   const storage = new MemoryStorage();

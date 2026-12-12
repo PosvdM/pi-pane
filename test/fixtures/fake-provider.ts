@@ -49,9 +49,13 @@ export default function (pi) {
   if (!scriptPath || !logPath) throw new Error('必须设置 FAKE_SCRIPT_PATH 和 FAKE_REQUEST_LOG');
   const log = (entry) => appendFileSync(logPath, `${json({ timestamp: new Date().toISOString(), ...entry })}\n`);
 
+  // 脚本的 noApiKey 为 true 时不提供 API key，pi 以“No API key found”拒绝发送（测试 pi 拒绝消息的路径）。在加载扩展时读取。
+  let noApiKey = false;
+  try { noApiKey = JSON.parse(readFileSync(scriptPath, 'utf8')).noApiKey === true; } catch { /* 脚本缺失或无效时照常提供。 */ }
+
   pi.registerProvider('p0-fake', {
     baseUrl: 'http://127.0.0.1:1/never-requested',
-    apiKey: 'p0-local-not-a-secret',
+    ...(noApiKey ? {} : { apiKey: 'p0-local-not-a-secret' }),
     api: 'p0-scripted',
     models: [{
       id: 'scripted', name: '本地脚本测试模型', reasoning: true,

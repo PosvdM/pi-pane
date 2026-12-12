@@ -5,7 +5,7 @@ import path from "node:path";
 import { stopByIdentity, probeSessionWriterLock, type ProcessIdentity, type StopReport } from "pi-hostkit";
 import type { DraftNode, MainSessionsApi, SessionStreamEvent, StreamCursor } from "@pi-pane/plugin-api";
 import type { ControlRequest } from "./pi-rpc.js";
-import type { PaneSessionList, PaneSessionView, PaneQueryResults, PaneQueryType, PaneUiAnswerRequest, PaneUiAnswerResult, PaneUiRequest, PaneServerMessage } from "./web-api.js";
+import type { PaneRequestLanding, PaneSessionList, PaneSessionView, PaneQueryResults, PaneQueryType, PaneUiAnswerRequest, PaneUiAnswerResult, PaneUiRequest, PaneServerMessage } from "./web-api.js";
 import { isPaneQueryType, isUiDialog, queryCommands, toPaneOutcome, toPaneQuery, toPaneSessionListItem, toPaneState, toPaneUiRequest, toPiControlCommand, toPiUiAnswer, type PaneUiDialog } from "./web-adapter.js";
 import { ExportStore } from "./exports.js";
 import { terminalOnlyCommand } from "./pi-commands.js";
@@ -19,7 +19,7 @@ import { SessionModel } from "./model.js";
 import { fileKey, PiStore, readSession, type Entry } from "./store.js";
 import { TrustDecisions } from "./trust.js";
 import { observeHostkit } from "./hostkit-cleanup.js";
-import { normalizeSessionName } from "./session-title.js";
+import { normalizeSessionName, sessionTitle } from "./session-title.js";
 import { catalogEntry, toMainSessionInfo, toStoredSession, type CatalogEntry, type LiveSession, type StoredSession } from "./session-catalog.js";
 import { claim, emptyMirror, reconcile, removed, restore, type QueueMirror } from "./queue-mirror.js";
 
@@ -29,7 +29,14 @@ interface HostedSession {
   /** pi 队列的镜像，队列项关联发送时的原草稿，见 queue-mirror.ts。随写者和模型重建清空。 */
   queued: QueueMirror; clients: number; lastActive: number; opened: number;
   holds: Map<string, { source: string; reason: string }>; ui: Map<string, { request: PaneUiDialog; timer?: ReturnType<typeof setTimeout> }>; recentExternal: boolean; closed: boolean;
+  /**
+   * 可能使写者切换到另一个会话的控制请求（冷启动的发送、new_session、fork、clone）的 requestId。随后的重绑定把这个请求的去向改为切换到的会话
+   * （RequestLedger.retarget）；请求被拒绝、被扩展取消、写者退出，或响应后 SWITCH_SETTLE_MS 内没有重绑定时清除。
+   */
+  switching?: string;
 }
+/** 切换命令响应后等待重绑定的最长时间，超过后不再认为这个请求还会切换会话。 */
+const SWITCH_SETTLE_MS = 15000;
 /** clear_queue 之前取的队列镜像与编码草稿记录副本。clear_queue 会先发出空的 queue_update，之后镜像和记录都已清空。 */
 interface QueueCapture { mirror: QueueMirror; encoded: Map<string, DraftNode[]> }
 /** 清出的文字及对应的原草稿；keys 为已取回、需要释放的编码草稿记录。 */
@@ -168,10 +175,22 @@ export class Sessions {
     });
   }
   private view(session: HostedSession): PaneSessionView {
-    return { ...session.model.snapshot(), cwd: session.cwd, sessionFile: session.file, hosted: session.handle?.acceptingInput === true,
+    // 标题与侧栏同一来源：会话目录的名称和首条文本（session-catalog.ts），不取快照这一页的条目。
+    const entry = this.catalogEntry(session.id);
+    return { ...session.model.snapshot(), cwd: session.cwd, sessionFile: session.file, title: entry ? sessionTitle(entry.name, entry.firstText, "") : "", hosted: session.handle?.acceptingInput === true,
       ...(session.state ? { state: toPaneState(session.state) } : {}), projectTrusted: session.state?.projectTrusted, holds: [...session.holds.values()] };
   }
   snapshot(id: string): PaneSessionView { return this.view(this.record(id)); }
+  /**
+   * 控制请求的去向（GET /api/requests/:requestId）：sessionId 是请求最后落到的会话；settled 表示请求已结束，并且没有会话还在等它引起的重绑定。
+   * 服务端没有这个请求的记录（不是控制请求、没收到、已过期或服务端重启过）时 sessionId 为 null。
+   */
+  requestLanding(requestId: string): PaneRequestLanding {
+    const landing = this.ledger.landing(requestId);
+    if (!landing) return { sessionId: null, settled: true };
+    const switching = [...this.records.values()].some((session) => session.switching === requestId);
+    return { sessionId: landing.session, settled: landing.finished && !switching };
+  }
   history(id: string, before: string, limit?: number): any { return this.record(id).model.history(before, limit); }
   /**
    * 重新读取存储目录，并通知插件与主会话树。前端会话列表、主会话树和插件的 get 都由存储目录加上登记会话的实时状态投影，
@@ -285,7 +304,12 @@ export class Sessions {
           assert(available, "unsupportedCommand", `pi-pane 不支持 /${name}，请在终端中使用 pi`);
         }
       }
-      if (!session.handle) await this.start(session, false, signal);
+      if (!session.handle) {
+        // 冷启动：新建会话的 pi 启动后用自己的会话 id 取代临时 id，重绑定把这次请求的去向改为新会话。
+        const starting = session; starting.switching = request.requestId;
+        try { await this.start(session, false, signal); }
+        finally { if (starting.switching === request.requestId) starting.switching = undefined; }
+      }
       signal.throwIfAborted();
       assert(fileKey(session.file) === requestedFile, "epochChanged", "会话启动期间已切换，请重新确认目标会话", 409);
       assert(session.handle?.acceptingInput, "bridgeNotReady", "pane-bridge 尚未就绪，不能发送输入", 409);
@@ -305,13 +329,20 @@ export class Sessions {
       const kind = command.type === "steer" || (command.type === "prompt" && command.delivery === "steer") ? "steering" as const
         : command.type === "follow_up" || (command.type === "prompt" && command.delivery === "followUp") ? "followUp" as const : undefined;
       const owner = session; const mirrorBefore = kind ? [...owner.queued[kind]] : [];
+      // 进程内切换的重绑定可能晚于响应，由重绑定取走；被扩展取消或失败时立即清除，响应后 SWITCH_SETTLE_MS 内没有重绑定时也清除。
+      const switchCommand = ["new_session", "fork", "clone"].includes(command.type);
+      if (switchCommand) owner.switching = request.requestId;
+      const clear = () => { if (owner.switching === request.requestId) owner.switching = undefined; };
+      const settleSwitch = (switched: boolean) => { if (!switched) clear(); else setTimeout(clear, SWITCH_SETTLE_MS).unref(); };
       let response: Awaited<ReturnType<typeof handle.send>>;
       try { response = await handle.send(rpc, { trackResult: true }); }
       catch (error) {
         // pi 明确拒绝时输入未入队，释放本次编码记录；结果未知时保留，以便停止时仍能取回。
         if (encoded && error instanceof PaneError && error.code === "rpcRejected") owner.drafts.delete(encoded.message);
+        if (switchCommand) settleSwitch(false);
         throw error;
       }
+      if (switchCommand) settleSwitch(response.success && (response.data as any)?.cancelled !== true);
       // 只有确实入队（disposition 为 queued）的输入认领队列项；handled、started 和被拒绝的输入不再需要取回，释放草稿记录。
       const queued = response.success && (response.data as any)?.disposition === "queued";
       if (kind && request.draft && queued && owner.handle === handle) claim(mirrorBefore, owner.queued[kind], request.draft, encoded?.message);
@@ -335,7 +366,7 @@ export class Sessions {
         session.model.emit({ type: "pane_diagnostic", message: String(error) });
       }
       return { status: "accepted", ...(result ? { result } : {}), snapshot: this.view(session) };
-    }, priority)), priority);
+    }, priority)), priority, id);
   }
   async query(id: string, type: string): Promise<PaneQueryResults[PaneQueryType]> {
     assert(isPaneQueryType(type), "unsupportedQuery", "不支持此会话查询"); const session = this.record(id);
@@ -421,7 +452,7 @@ export class Sessions {
           const session = attached;
           if (session.owner !== owner) return;
           if (report) this.reports.push(report);
-          session.owner = undefined; session.handle = undefined; this.closeUi(session); session.queued = emptyMirror(); session.drafts.clear();
+          session.owner = undefined; session.handle = undefined; session.switching = undefined; this.closeUi(session); session.queued = emptyMirror(); session.drafts.clear();
           if (reason === "会话已关闭" && !error) {
             session.model.readonly = true; session.model.readonlyReason = "archived"; session.model.inFlight.assistant = undefined; session.model.inFlight.tools = [];
             session.model.control("idle", "idle", reason, true);
@@ -452,6 +483,9 @@ export class Sessions {
     const old = session.model; const changed = state.sessionId !== session.id || fileKey(state.sessionFile) !== fileKey(session.file);
     if (changed || reason === "reload") this.closeUi(session);
     if (changed) {
+      // 切换由控制请求引起时，这个请求的去向改为新会话（同一请求再次切换时再改，最后是最终的会话）。
+      if (session.switching) this.ledger.retarget(session.switching, state.sessionId);
+      session.switching = undefined;
       old.emit({ type: "pane_session_replaced", newRef: { source: "pane", id: state.sessionId }, reason: reason === "startup" ? "new" : reason });
       old.readonly = true; old.readonlyReason = "archived"; old.control("idle", "idle", undefined, true);
       const target = this.files.get(fileKey(state.sessionFile));

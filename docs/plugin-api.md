@@ -279,6 +279,7 @@ export type TreeChange =
 
 ### 渲染
 
+- 侧栏从上到下依次是：各插件的根节点（`parentId` 为 `null`），按插件分组、以 `displayName` 为组名；pi-pane 的项目分组，其中是主会话和挂在项目分组下的插件节点；“未归属”分组。插件的根节点始终排在项目分组之前，位置不受主会话数量影响；需要用户随时看到的入口（如“用户任务”）可以做成根节点。
 - 按 `parentId` 缩进；同一父节点下按 `sortKey` 升序。
 - `badge` 显示为标题后的标签；`status` 显示为图标（`running` 为动画），`statusDetail` 显示在悬停提示里；`messageCount` 有值时显示在右侧。
 - `availability = archived` 的节点标题用次要颜色；`missing` 显示删除线和“存档缺失”提示。

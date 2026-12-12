@@ -26,9 +26,13 @@ test("没有确定送达就放回原文：处理中、首发断网后放回一�
   const sendText = async (value) => { await editor(page).fill(value); await byId(page, "plugin-send").click(); };
   const cleared = async () => { await until(async () => (await byId(page, "action-pending").count()) === 0); };
   const backOp = byId(page, "action-pending").filter({ hasText: "文字已放回输入框" });
+  /** 关掉已有的提示。提示在弹窗的遮罩之下，弹窗打开时点不到，须在弹窗打开之前调用。 */
+  const clearToasts = async () => {
+    while (await byId(page, "toast").count()) await byId(page, "toast").first().getByRole("button", { name: "关闭" }).click().catch(() => {});
+  };
   /** 同样文字的提示可能还没消失（error 提示要手动关闭，最多保留 5 条）：先关掉已有的提示，再等这一步的提示出现。 */
   const toastAfter = async (text, act) => {
-    while (await byId(page, "toast").count()) await byId(page, "toast").first().getByRole("button", { name: "关闭" }).click().catch(() => {});
+    await clearToasts();
     await act(); await byId(page, "toast").filter({ hasText: text }).first().waitFor();
   };
 
@@ -137,13 +141,16 @@ test("没有确定送达就放回原文：处理中、首发断网后放回一�
   let release; const gate = new Promise((resolve) => { release = resolve; });
   await page.route("**/actions/uitest.note/invoke", async (route) => { await gate; await route.continue().catch(() => {}); });
   const query = noteOp.locator('[data-testid="action-query"]');
+  // 查到后续表单时弹窗打开，之后点不到提示：先关掉上一步留下的“已送达”提示（sticky），下面等的是这一步的同样文字的提示。
+  await clearToasts();
   await query.click(); await query.click();
   release();
   await byId(page, "form-dialog").filter({ hasText: "补充留言" }).waitFor();
   await page.unroute("**/actions/uitest.note/invoke");
   assert.equal(noteKeys.length, 1, "两次点击共用一次查询");
   await byId(page, "form-dialog").locator("input").fill("补充内容");
-  await toastAfter("已送达，请删去输入框里放回的文字", () => byId(page, "form-submit").click());
+  await byId(page, "form-submit").click();
+  await byId(page, "toast").filter({ hasText: "已送达，请删去输入框里放回的文字" }).first().waitFor();
   await byId(page, "toast").filter({ hasText: "已留言" }).first().waitFor();
   await byId(page, "form-dialog").waitFor({ state: "detached" });
   assert.equal(await editor(page).inputValue(), "要查询的留言", "只放回一次");

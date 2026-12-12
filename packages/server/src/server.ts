@@ -206,6 +206,8 @@ export class PaneServer {
       if (req.method === "POST" && pathname === "/api/sessions/open") {
         const body = await jsonBody(req); this.assertAccepting(); sendJson(res, 200, await this.sessions.ledger.execute(body.requestId, { path: pathname, body }, () => { this.assertAccepting(); return this.sessions.open(body); })); return;
       }
+      const requested = pathname.match(/^\/api\/requests\/([^/]+)$/);
+      if (req.method === "GET" && requested) { sendJson(res, 200, this.sessions.requestLanding(decodeURIComponent(requested[1]))); return; }
       const route = pathname.match(/^\/api\/sessions\/([^/]+)\/(snapshot|history|control|query|ui|drafts)$/);
       if (route) {
         const id = decodeURIComponent(route[1]); const operation = route[2];

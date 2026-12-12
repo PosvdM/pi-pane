@@ -5,6 +5,8 @@ import { normalize, plainText, prependDrafts, displayQueued, parseSlash, isEmpty
 import { SourceTree, TreePins, MAX_OPEN_NODE_IDS, isHot, childrenAcross, hiddenChildren, missingParents, orphanHistory, unassigned } from "../packages/web/src/lib/tree-state.ts";
 import { addNotificationTo, clampSidebar, sortBanners, splitActions, visibleBanners } from "../packages/web/src/lib/plugin-state.ts";
 import { SessionModel } from "../packages/server/dist/model.js";
+import { firstUserText, titleFromText } from "../packages/server/dist/session-title.js";
+import { addToastTo, pausableTimer, TOAST_LIMIT, TOAST_MS } from "../packages/web/src/lib/ui-state.ts";
 
 const ref = { source: "pane", id: "测试会话" };
 const text = value => ({ type: "text", text: value });
@@ -428,4 +430,42 @@ test("横幅排序与折叠、标题栏动作上限、侧栏宽度范围", () =>
   assert.deepEqual(visibleBanners(errors, true), { shown: errors, folded: 0 });
   assert.deepEqual(splitActions([1, 2, 3, 4, 5]), { shown: [1, 2, 3], more: [4, 5] });
   assert.deepEqual([100, 240, 300, 480, 900, NaN].map(clampSidebar), [240, 240, 300, 480, 480, 280]);
+});
+
+test("首条文本标题：去掉图片标签、取第一个非空行、压空白、超过 40 个字符截断加“…”", () => {
+  const cases = [
+    ["", ""], [" \n\t ", ""], ["[Image #1]", ""], ["[Image #1][Image #12]\n  ", ""],
+    ["短标题", "短标题"], ["  前后空白  ", "前后空白"], ["\n\n第一行\n第二行", "第一行"], ["a\r\nb", "a"], ["a\rb", "a"],
+    ["连续   空白\t和　全角空格", "连续 空白 和 全角空格"], ["[Image #1]\n看看这张图[Image #2]，再对比", "看看这张图 ，再对比"],
+    ["看[Image #1]图", "看 图"], ["手写的 [Image] 和 [Image #x] 保留", "手写的 [Image] 和 [Image #x] 保留"],
+    ["字".repeat(40), "字".repeat(40)], ["字".repeat(41), "字".repeat(40) + "…"],
+    ["😀".repeat(41), "😀".repeat(40) + "…"], ["a" + "😀".repeat(40), "a" + "😀".repeat(39) + "…"],
+  ];
+  for (const [input, expected] of cases) {
+    assert.equal(titleFromText(input), expected, JSON.stringify(input));
+  }
+  for (const value of [undefined, null, 42]) assert.equal(titleFromText(value), "");
+  const user = (content) => ({ type: "message", message: { role: "user", content } });
+  assert.equal(firstUserText([{ type: "message", message: { role: "assistant", content: "助手" } }, user([{ type: "image", assetId: "a" }]), user([{ type: "text", text: "一" }, { type: "text", text: "二" }])]), "一 二");
+  assert.equal(firstUserText([user("[Image #1]"), user("后续")]), "[Image #1]", "有文本的首条用户消息占据位置，标题为空时由调用方显示占位文字");
+});
+
+test("普通提示：error 也在 8 秒后自动消失，悬停暂停计时、移开后按剩余时间继续；sticky 不计入上限、不被挤掉", () => {
+  assert.deepEqual(TOAST_MS, { info: 5000, warning: 8000, error: 8000 });
+  let now = 0; const timers = new Map(); let seq = 0;
+  const clock = { now: () => now, set: (fn, ms) => { timers.set(++seq, { fn, at: now + ms }); return seq; }, clear: (h) => timers.delete(h) };
+  const advance = (ms) => { now += ms; for (const [h, t] of [...timers]) if (t.at <= now) { timers.delete(h); t.fn(); } };
+  let done = 0; const timer = pausableTimer(8000, () => done++, clock);
+  timer.resume(); timer.resume(); assert.equal(timers.size, 1, "重复 resume 不重复计时");
+  advance(3000); timer.pause(); timer.pause(); assert.equal(timers.size, 0);
+  advance(60_000); assert.equal(done, 0, "暂停期间不消失");
+  timer.resume(); advance(4999); assert.equal(done, 0, "移开后按剩余的 5 秒继续");
+  advance(1); assert.equal(done, 1);
+  timer.resume(); advance(10_000); assert.equal(done, 1, "到时后只结束一次");
+  const cancelled = pausableTimer(1000, () => done++, clock); cancelled.resume(); cancelled.cancel(); cancelled.resume(); advance(5000); assert.equal(done, 1, "取消后不再计时");
+
+  const item = (id, sticky = false) => ({ id, level: "error", text: id, sticky });
+  let list = [item("需要处理", true)];
+  for (let i = 0; i < TOAST_LIMIT + 2; i++) list = addToastTo(list, item("普通" + i));
+  assert.deepEqual(list.map((t) => t.id), ["需要处理", "普通2", "普通3", "普通4", "普通5", "普通6"]);
 });
