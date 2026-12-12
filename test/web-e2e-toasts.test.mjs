@@ -181,3 +181,44 @@ test("#43 弹层读取失败：模型列表、会话信息、分叉选择和插�
   await byId(page, "settings").locator('[data-testid="load-retry"]').click();
   await until(async () => (await byId(page, "settings").locator('[data-testid="load-error"]').count()) === 0);
 });
+
+test("#43 弹窗内操作失败：切换模型被拒、持久表单的“查询结果”没有成功时，错误显示在弹窗内，超过提示的 8 秒仍可见", { timeout: 180_000 }, async t => {
+  const s = await setup(t, { fallback: { segments: [{ type: "text", text: "好的" }] } }, { serverOptions: () => ({ plugins: [pluginDir] }), allowedErrors: [/status of 409/, /status of 403/] }); if (!s) return;
+  const { page, fixture } = s;
+  await newSession(page, fixture);
+  await send(page, "你好");
+  await idle(s);
+
+  // 切换模型被拒：提示列在遮罩之下，弹层内显示错误，弹层不关；之后切换成功时关闭。
+  await page.route("**/api/sessions/*/control", route => route.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify({ error: "rpcRejected", message: "测试用的切换失败" }) }));
+  await byId(page, "model-button").click();
+  const option = byId(page, "model-picker").locator(".option").first();
+  await option.click();
+  const actionError = byId(page, "model-picker").locator('[data-testid="action-error"]').filter({ hasText: "测试用的切换失败" });
+  await actionError.waitFor();
+  await page.waitForTimeout(10_500);
+  assert.equal(await actionError.count(), 1, "10 秒后错误仍在弹层内");
+  await page.unroute("**/api/sessions/*/control");
+  await option.click();
+  await byId(page, "model-picker").waitFor({ state: "detached" });
+
+  // 持久表单的“查询结果”被拒（如重连期间的 403）：这次查询没有成功，弹窗不关，错误显示在弹窗内；之后查到已处理时关闭。
+  plugin().addForm({ id: "slow", title: "提问：处理中的事项", pending: true, fields: [{ id: "x", label: "答复", type: "text" }] });
+  await byId(page, "pending-item").filter({ hasText: "处理中的事项" }).click();
+  await byId(page, "form-dialog").locator("input").fill("好");
+  await byId(page, "form-submit").click();
+  await byId(page, "form-dialog").waitFor({ state: "detached" });
+  await byId(page, "pending-item").filter({ hasText: "等待处理" }).click();
+  await byId(page, "form-busy").filter({ hasText: "等待处理" }).waitFor();
+  await page.route("**/api/plugins/uitest/forms/slow", route => route.fulfill({ status: 403, contentType: "application/json", body: JSON.stringify({ error: "invalidOrigin", message: "测试用的请求来源无效" }) }));
+  await byId(page, "form-query").click();
+  const queryError = byId(page, "form-dialog").locator('[data-testid="form-query-error"]').filter({ hasText: "这次查询没有成功" });
+  await queryError.waitFor();
+  await page.waitForTimeout(10_500);
+  assert.equal(await queryError.count(), 1, "10 秒后错误仍在弹窗内");
+  assert.equal(await byId(page, "form-busy").filter({ hasText: "等待处理" }).count(), 1);
+  await page.unroute("**/api/plugins/uitest/forms/slow");
+  plugin().finishPending({ status: "accepted", message: "答复已处理" });
+  await byId(page, "form-query").click();
+  await byId(page, "form-dialog").waitFor({ state: "detached" });
+});
