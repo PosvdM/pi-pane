@@ -67,7 +67,7 @@ async function readFirstUserText(file: string): Promise<string> {
   } finally { lines.close(); input.destroy(); }
 }
 /**
- * pi 子进程里 `os.homedir()` 的结果（pi 1.5.0–1.8.0 的 `getAgentDir()` 和 `normalizePath` 都用它）。
+ * pi 子进程里 `os.homedir()` 的结果（pi 1.5.0–1.10.0 的 `getAgentDir()` 和 `normalizePath` 都用它）。
  * pi 子进程使用传入的这份环境，所以按这份环境取值，不直接用 pane 进程自己的主目录。
  * Node 24 的 `os.homedir()` 在 Windows 上读 `USERPROFILE`、其他平台读 `HOME`，变量存在就用它的值（其他平台上空字符串也照用；
  * Windows 上为空或不足 3 个字符时报错，pi 无法启动，这里原样返回）。传入的环境里没有这个变量时：
@@ -83,7 +83,7 @@ export function piHomeDir(env: NodeJS.ProcessEnv = process.env): string {
   try { return userInfo().homedir; } catch { return homedir(); }
 }
 /**
- * 按 pi `settings-manager.js` 的 `loadFromStorage` 读取一层设置（pi 1.5.0–1.8.0 相同）：文件不存在或为零字节时是空设置；
+ * 按 pi `settings-manager.js` 的 `loadFromStorage` 读取一层设置（pi 1.5.0–1.10.0 相同）：文件不存在或为零字节时是空设置；
  * 读取或解析出错、或内容不是对象时，pi 记一条设置诊断并只舍弃这一层，这里同样舍弃并打印警告，不让请求失败。
  */
 async function readSettingsLayer(file: string): Promise<Record<string, unknown>> {
@@ -103,7 +103,7 @@ async function readSettingsLayer(file: string): Promise<Record<string, unknown>>
   return {};
 }
 /**
- * 按 pi `utils/paths.js` 的 `normalizePath` 展开设置和环境变量中的路径（pi 1.5.0–1.8.0 相同，pi 未从包入口导出）：
+ * 按 pi `utils/paths.js` 的 `normalizePath` 展开设置和环境变量中的路径（pi 1.5.0–1.10.0 相同，pi 未从包入口导出）：
  * Windows 上把 `/c/...`、`/mnt/c/...`、`/cygdrive/c/...` 转成盘符路径；`~`、`~/` 和 Windows 上的 `~\` 展开为主目录；
  * `file://` URL 转成路径。相对路径原样返回，由调用方按 cwd 解析。
  * 主目录取 `piHomeDir(env)`。
@@ -124,7 +124,7 @@ export function expandPiPath(input: string, env: NodeJS.ProcessEnv = process.env
 /**
  * 没有配置会话目录时 pi 为 cwd 使用的目录：`<agent 目录>/sessions/--<编码后的 cwd>--`，
  * 编码去掉开头的一个路径分隔符，再把 `/`、`\`、`:` 换成 `-`。
- * 依据：pi `dist/core/session-manager.js` 的 `getDefaultSessionDirPath()`（1.5.0–1.8.0 相同，未从包入口导出）。
+ * 依据：pi `dist/core/session-manager.js` 的 `getDefaultSessionDirPath()`（1.5.0–1.10.0 相同，未从包入口导出）。
  */
 export function defaultSessionDir(agentDir: string, cwd: string): string {
   const encoded = `--${path.resolve(cwd).replace(/^[/\\]/, "").replace(/[/\\:]/g, "-")}--`;

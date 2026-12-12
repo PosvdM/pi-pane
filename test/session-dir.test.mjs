@@ -116,7 +116,7 @@ test("会话根目录里的旧会话仍能列出、打开、继续写入，fork 
   } finally { await server?.close(); await fixture.cleanup(); }
 });
 
-// pi 1.5–1.7 在进程内切换后把新会话建在目标文件所在的目录，1.8 沿用拉起时的 --session-dir；
+// pi 1.5–1.7 在进程内切换后把新会话建在目标文件所在的目录，1.8 起沿用拉起时的 --session-dir；
 // pane 在每次就绪时把新建目录改为按当前 cwd 算出的目录，各版本一致。
 test("扩展在进程内切换到另一项目的会话后，/new 建的会话写入该项目的会话目录并能列出", { timeout: 300000 }, async () => {
   const fixture = await piFixture(reply); const env = withoutSessionDir(fixture); let server;

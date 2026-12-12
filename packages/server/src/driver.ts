@@ -225,7 +225,7 @@ class RpcHandle implements DriverHandle {
         assert(typeof event.sessionFile === "string" && typeof event.sessionId === "string", "invalidReady", "pane-bridge 缺少会话身份");
         const generation = this.generation;
         // pi 进程内切换会话后，/new、fork、clone 的目录各版本不同：1.5–1.7 用目标文件所在的目录，
-        // 1.8 沿用拉起时传给源会话的 --session-dir。这里按当前 cwd 算出与拉起时同一规则的目录，由 pane-bridge 在
+        // 1.8 起沿用拉起时传给源会话的 --session-dir。这里按当前 cwd 算出与拉起时同一规则的目录，由 pane-bridge 在
         // session_start 里改写后才结束处理器，切换后的第一个命令已使用新目录。
         let sessionDir: string | undefined;
         if (this.options.sessionDirFor && typeof event.cwd === "string" && path.isAbsolute(event.cwd)) {
