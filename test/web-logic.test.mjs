@@ -6,7 +6,7 @@ import { SourceTree, TreePins, MAX_OPEN_NODE_IDS, isHot, childrenAcross, hiddenC
 import { addNotificationTo, clampSidebar, sortBanners, splitActions, visibleBanners } from "../packages/web/src/lib/plugin-state.ts";
 import { SessionModel } from "../packages/server/dist/model.js";
 import { firstUserText, titleFromText } from "../packages/server/dist/session-title.js";
-import { addToastTo, pausableTimer, TOAST_LIMIT, TOAST_MS } from "../packages/web/src/lib/ui-state.ts";
+import { addToastTo, ArrivalOrder, pausableTimer, TOAST_LIMIT, TOAST_MS } from "../packages/web/src/lib/ui-state.ts";
 
 const ref = { source: "pane", id: "测试会话" };
 const text = value => ({ type: "text", text: value });
@@ -468,4 +468,16 @@ test("普通提示：error 也在 8 秒后自动消失，悬停暂停计时、�
   let list = [item("需要处理", true)];
   for (let i = 0; i < TOAST_LIMIT + 2; i++) list = addToastTo(list, item("普通" + i));
   assert.deepEqual(list.map((t) => t.id), ["需要处理", "普通2", "普通3", "普通4", "普通5", "普通6"]);
+});
+
+test("提示列的到达顺序：新出现的键取递增序号，已不在的键被忘掉，同一个键再出现算新到达", () => {
+  const order = new ArrivalOrder();
+  assert.equal(order.sync(["a", "b"]), 2);
+  assert.equal(order.sync(["b", "a"]), 2, "顺序变化不改变序号");
+  assert.deepEqual([order.of("a"), order.of("b"), order.of("c")], [1, 2, 0]);
+  assert.equal(order.sync(["a", "b", "c"]), 3);
+  assert.equal(order.sync(["a", "c"]), 3, "移除较早的键，最大序号不变");
+  assert.equal(order.sync(["a", "c", "b"]), 4, "b 被移除后再出现，排到最新");
+  assert.equal(order.sync(["a"]), 1, "最新的几条都消失后，最大序号回到剩下的一条");
+  assert.equal(order.sync(["a", "d"]), 5, "之后到达的提示仍比之前所有的序号大");
 });

@@ -30,7 +30,7 @@ test("没有确定送达就放回原文：处理中、首发断网后放回一�
   const clearToasts = async () => {
     while (await byId(page, "toast").count()) await byId(page, "toast").first().getByRole("button", { name: "关闭" }).click().catch(() => {});
   };
-  /** 同样文字的提示可能还没消失（error 提示要手动关闭，最多保留 5 条）：先关掉已有的提示，再等这一步的提示出现。 */
+  /** 同样文字的提示可能还没消失（普通提示 5 至 8 秒后消失，最多保留 5 条，sticky 的提示要手动关闭）：先关掉已有的提示，再等这一步的提示出现。 */
   const toastAfter = async (text, act) => {
     await clearToasts();
     await act(); await byId(page, "toast").filter({ hasText: text }).first().waitFor();

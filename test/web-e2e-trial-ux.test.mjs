@@ -22,7 +22,7 @@ async function typeMessage(page, text) {
   await byId(page, "composer").press("Escape");
 }
 
-test("#43 普通错误提示约 8 秒后自动消失，悬停时暂停计时，在标题栏之上占位、不遮住标题栏", { timeout: 120_000 }, async t => {
+test("#43 普通错误提示约 8 秒后自动消失，悬停时暂停计时，浮在标题栏下方、不遮住标题栏", { timeout: 120_000 }, async t => {
   const s = await setup(t, { fallback: { segments: [{ type: "text", text: "好的" }] } }); if (!s) return;
   const { page, fixture } = s;
   const conflicts = allowConflicts(page, [rejectedPrompt]);
@@ -33,9 +33,9 @@ test("#43 普通错误提示约 8 秒后自动消失，悬停时暂停计时，�
   await reject();
   const toast = page.locator('[data-testid="toast"].error').filter({ hasText: "测试用的拒绝" });
   await toast.waitFor(); const shown = Date.now();
-  // 提示列在文档流中占位，位于会话视图之上，把标题栏往下推，与标题栏不重叠（其余位置断言见 web-e2e-toasts）。
+  // 提示浮在消息区之上，在标题栏下方，与标题栏不重叠（其余位置断言见 web-e2e-toasts）。
   const head = await page.locator(".chat-head").boundingBox(); const box = await toast.boundingBox();
-  assert.ok(box.y + box.height <= head.y, `提示（底边 ${box.y + box.height}）应在标题栏（y=${head.y}）上方`);
+  assert.ok(box.y >= head.y + head.height, `提示（y=${box.y}）应在标题栏（底边 ${head.y + head.height}）下方`);
   await toast.waitFor({ state: "detached", timeout: 15_000 });
   const elapsed = Date.now() - shown;
   assert.ok(elapsed >= 6_000 && elapsed <= 12_000, `约 8 秒后消失，实际 ${elapsed} 毫秒`);
@@ -51,11 +51,11 @@ test("#43 普通错误提示约 8 秒后自动消失，悬停时暂停计时，�
   await toast.locator('[aria-label="关闭"]').click();
   assert.equal(await toast.count(), 0);
 
-  // 窗口变窄、标题栏换行时，提示仍在标题栏上方，不与它重叠。
+  // 窗口变窄、标题栏换行时，提示仍在标题栏下方，不与它重叠。
   await page.setViewportSize({ width: 900, height: 800 });
   await reject(); await toast.waitFor();
   const head2 = await page.locator(".chat-head").boundingBox(); const box2 = await toast.boundingBox();
-  assert.ok(box2.y + box2.height <= head2.y, "窗口变窄、标题栏换行后提示仍在标题栏上方");
+  assert.ok(box2.y >= head2.y + head2.height, "窗口变窄、标题栏换行后提示仍在标题栏下方");
   await conflicts.verify();
 });
 
