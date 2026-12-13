@@ -1,5 +1,6 @@
 // #42：新会话冷启动时第一条消息被拒绝。服务端在错误中报告冷启动换成的新会话（sessionId），发送页一直开着、没有切走时
-// 内容放回新会话的输入框；刷新、切走、另一个标签页保持原有行为（architecture.md“提交即清空”）。
+// 内容放回新会话的输入框；刷新、切走、另一个标签页保持原有行为（architecture.md“提交即清空”）。原会话的待放回记录在拒绝到达时
+// 就写入，新会话的输入框在发送页挂载、取走内容后才删除。
 import test from "node:test";
 import assert from "node:assert/strict";
 import { writeFile, utimes } from "node:fs/promises";
@@ -177,17 +178,19 @@ for (const away of ["切到别的会话", "刷新页面"]) test(`#42 新会话�
   await page.waitForTimeout(500);
   assert.equal(await chatId(page), null, "新会话还在加载");
   await until(async () => (await toasts(page)).some(item => piRejected.test(item)));
+  // 拒绝到达时就写入原会话的待放回记录（与原有行为相同），不等切走或 pagehide。
+  assert.equal((await restoredOf(page, original)).length, 1, "原会话的待放回记录：" + await pageState(page));
   if (away === "切到别的会话") {
     await byId(page, "session-item").filter({ hasText: "别的会话" }).click();
     await page.waitForFunction(() => document.querySelector('[data-testid="chat"]')?.dataset.sessionId === "other");
     await byId(page, "composer").waitFor();
-    // 切走时立即写入原会话的待放回记录（与原有行为相同），别的会话的输入框不变。
+    // 原会话的待放回记录还在，别的会话的输入框不变。
     assert.equal((await restoredOf(page, original)).length, 1, "原会话的待放回记录：" + await pageState(page));
     assert.deepEqual(await composerContent(page), empty);
     // 回到原会话（它不在列表中，按上次打开的会话重新载入）。
     await page.evaluate(id => sessionStorage.setItem("pi-pane.lastSession", id), original);
   }
-  // 刷新：pagehide 时写入原会话的待放回记录；新会话没有打开过，刷新后回到原会话。
+  // 刷新：新会话没有打开过，刷新后回到原会话，取回它的待放回记录。
   await page.reload();
   await page.waitForFunction(id => document.querySelector('[data-testid="chat"]')?.dataset.sessionId === id, original);
   try { await until(async () => JSON.stringify(await composerContent(page)) === JSON.stringify(expected)); }
@@ -207,28 +210,29 @@ test("#42 新会话还在加载时另一个标签页先打开它：内容只放�
   await other.goto(s.server.origin);
   await other.waitForFunction(id => document.querySelector('[data-testid="chat"]')?.dataset.sessionId === id, original);
   await byId(other, "composer").waitFor();
-  // 发送页的新会话快照扣住，直到另一页打开新会话、拒绝响应到达之后。
-  let release; const gate = new Promise(resolve => { release = resolve; });
+  // 发送页的新会话快照扣住，拒绝响应在服务端返回后扣住，都等另一页离开原会话、打开新会话之后才放行。
+  // （另一页仍挂着原会话时，它按原有行为取走原会话的待放回记录，属于范围外。）
+  let release; const gate = new Promise(resolve => { release = resolve; }); let answered = false;
   await page.route("**/api/sessions/*/snapshot", async route => {
     if (snapshotId(route.request().url()) !== original) await gate;
     await route.continue();
   });
-  let rejected = false;
-  page.on("response", response => { if (isControl(response) && response.status() === 409) rejected = true; });
+  await page.route("**/api/sessions/*/control", async route => {
+    const response = await route.fetch(); answered = true;
+    await gate; await route.fulfill({ response });
+  });
   try {
     await submit(page);
-    await trustWhile(page, async () => rejected && await byId(other, "replaced-banner").isVisible());
+    await trustWhile(page, async () => answered && await byId(other, "replaced-banner").isVisible());
     await byId(other, "replaced-banner").locator("button").click();
     await other.waitForFunction(id => { const v = document.querySelector('[data-testid="chat"]')?.dataset.sessionId; return v && v !== id; }, original);
     await byId(other, "composer").waitFor();
-    await other.waitForTimeout(1500);
-    assert.deepEqual(await composerContent(other), empty, "另一页的输入框不放回：" + await pageState(other));
   } finally { release(); }
   try { await until(async () => (await chatId(page)) === await chatId(other) && JSON.stringify(await composerContent(page)) === JSON.stringify(expected)); }
   catch (error) { console.error("发送页没有放回", await pageState(page)); throw error; }
   await page.waitForTimeout(1500);
   await assertToasts(page, piRejected);
-  assert.deepEqual(await composerContent(other), empty);
+  assert.deepEqual(await composerContent(other), empty, "另一页的输入框不放回：" + await pageState(other));
   assert.deepEqual((await toasts(other)).filter(item => /放回/.test(item) || piRejected.test(item)), [], "另一页没有放回或拒绝提示");
   assert.deepEqual(await leftovers(page), []);
 });
@@ -344,4 +348,234 @@ test("#42 冷启动的拒绝响应到达前刷新页面：保持原有行为，�
   assert.deepEqual((await toasts(page)).filter(item => piRejected.test(item) || /放回/.test(item)), [], "不提示");
   assert.equal((await inflightOf(page, original)).length, 1, "原会话的在途记录照原有行为保留");
   assert.equal((await requests(s)).length, 0, "模型没有被调用");
+});
+
+/** 新会话的快照请求按 handler 处理（原会话和 keep 中的照常放行）；返回 { landed() } 取新会话 id。 */
+async function routeSnapshots(page, original, handler, keep = []) {
+  let landed = null;
+  await page.route("**/api/sessions/*/snapshot", async route => {
+    const id = snapshotId(route.request().url());
+    if (id === original || keep.includes(id)) return route.continue();
+    landed = id;
+    try { await handler(route); } catch { /* 请求已被页面中止（超时或页面关闭）。 */ }
+  });
+  return { landed: () => landed };
+}
+const unavailable = route => route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: "injected", message: "注入的快照失败" }) });
+/** 渲染进程被终止（不派发 pagehide），之后在同一浏览器上下文中新开一页，打开 lastSession 指定的会话。 */
+async function crashAndReopen(s, page, lastSession) {
+  const cdp = await s.context.newCDPSession(page);
+  const crashed = new Promise(resolve => page.once("crash", resolve));
+  void cdp.send("Page.crash").catch(() => {});
+  await crashed;
+  s.pages.splice(s.pages.indexOf(page), 1);
+  const next = observePage(await s.context.newPage()); s.pages.push(next); next.setDefaultTimeout(15_000);
+  await next.addInitScript(id => { if (!sessionStorage.getItem("pi-pane.lastSession")) sessionStorage.setItem("pi-pane.lastSession", id); }, lastSession);
+  await next.goto(s.server.origin);
+  await next.waitForFunction(id => document.querySelector('[data-testid="chat"]')?.dataset.sessionId === id, lastSession);
+  await byId(next, "composer").waitFor();
+  return next;
+}
+
+test("#42 放回新会话的输入框后渲染进程被终止：重开新会话时取回（输入框已立即保存）", { timeout: 120_000 }, async t => {
+  const s = await setup(t, script, noModel([/status of 409/])); if (!s) return;
+  const { page, fixture } = s;
+  const { original, expected } = await prepare(page, fixture, "放回后渲染进程被终止");
+  await submit(page);
+  await trustWhile(page, async () => { const id = await chatId(page); return id && id !== original && JSON.stringify(await composerContent(page)) === JSON.stringify(expected); });
+  const landed = await chatId(page);
+  await page.waitForTimeout(300);
+  const next = await crashAndReopen(s, page, landed);
+  try { await until(async () => JSON.stringify(await composerContent(next)) === JSON.stringify(expected), 20_000); }
+  catch (error) { console.error("没有取回", await pageState(next)); throw error; }
+  assert.deepEqual(await restoredOf(next, original), [], "原会话不再留一份");
+});
+
+test("#42 新会话还在加载时渲染进程被终止：拒绝到达时原会话的待放回记录已写入，回到原会话取回", { timeout: 120_000 }, async t => {
+  const s = await setup(t, script, noModel([/status of 409/])); if (!s) return;
+  const { page, fixture } = s;
+  const { original, expected } = await prepare(page, fixture, "加载中渲染进程被终止");
+  const snapshots = await routeSnapshots(page, original, () => new Promise(() => {}));
+  await submit(page);
+  await trustWhile(page, async () => snapshots.landed() && (await toasts(page)).some(item => piRejected.test(item)));
+  assert.equal(await chatId(page), null, "新会话还在加载");
+  // 不等 pagehide：拒绝到达时就写入（与原有行为相同）。
+  try { await until(async () => (await restoredOf(page, original)).length === 1, 3000); }
+  catch (error) { console.error("原会话没有待放回记录", await pageState(page)); throw error; }
+  await page.waitForTimeout(300);
+  const next = await crashAndReopen(s, page, original);
+  try { await until(async () => JSON.stringify(await composerContent(next)) === JSON.stringify(expected)); }
+  catch (error) { console.error("原会话没有放回", await pageState(next)); throw error; }
+  assert.deepEqual(await leftovers(next), []);
+});
+
+test("#42 新会话还在加载时浏览器存储写满：原会话的记录留在内存，关闭页面前提醒", { timeout: 120_000 }, async t => {
+  const s = await setup(t, script, noModel([/status of 409/])); if (!s) return;
+  const { page, fixture } = s;
+  // 待放回记录写入抛配额错误（其他键照常）。
+  await page.addInitScript(() => {
+    const setItem = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) {
+      if (globalThis.__paneFull && String(key).startsWith("pi-pane.restored.")) throw new DOMException("配额已满", "QuotaExceededError");
+      return setItem.call(this, key, value);
+    };
+  });
+  await page.reload(); await byId(page, "sidebar").waitFor();
+  const { original } = await prepare(page, fixture, "存储写满时被拒绝");
+  const snapshots = await routeSnapshots(page, original, () => new Promise(() => {}));
+  await page.evaluate(() => { globalThis.__paneFull = true; });
+  await submit(page);
+  await trustWhile(page, async () => snapshots.landed() && (await toasts(page)).some(item => piRejected.test(item)));
+  await page.waitForTimeout(500);
+  assert.deepEqual(await restoredOf(page, original), [], "写入失败");
+  let asked = null;
+  page.once("dialog", dialog => { asked = dialog.type(); void dialog.dismiss(); });
+  await page.close({ runBeforeUnload: true });
+  try { await until(() => asked !== null, 5000); }
+  catch (error) { console.error("关闭页面前没有提醒"); throw error; }
+  assert.equal(asked, "beforeunload");
+  assert.equal(page.isClosed(), false, "取消后页面仍在");
+});
+
+test("#42 跟随打开新会话时快照请求一直不返回：到期后显示错误和“重试”，重试打开后放回", { timeout: 150_000 }, async t => {
+  const s = await setup(t, script, noModel([/status of 409/, /ERR_|aborted|超时/])); if (!s) return;
+  const { page, fixture } = s;
+  const { original, expected } = await prepare(page, fixture, "快照挂起时的第一条消息");
+  let hang = true; const hung = [];
+  const snapshots = await routeSnapshots(page, original, route => hang ? new Promise(() => { hung.push(route); }) : route.continue());
+  await submit(page);
+  await trustWhile(page, async () => snapshots.landed() && (await toasts(page)).some(item => piRejected.test(item)));
+  try { await byId(page, "open-retry").waitFor({ timeout: 45_000 }); }
+  catch (error) { console.error("没有出现重试", await pageState(page)); throw error; }
+  assert.ok(hung.length >= 1, "新会话的快照请求确实挂起");
+  assert.equal((await restoredOf(page, original)).length, 1, "原会话的待放回记录兜底");
+  hang = false;
+  await byId(page, "open-retry").click();
+  try { await until(async () => (await chatId(page)) === snapshots.landed() && JSON.stringify(await composerContent(page)) === JSON.stringify(expected)); }
+  catch (error) { console.error("重试后没有放回", await pageState(page)); throw error; }
+  await page.waitForTimeout(1000);
+  await assertToasts(page, piRejected);
+  assert.deepEqual(await leftovers(page), [], "原会话的记录移进新会话后删除");
+});
+
+test("#42 新会话还在加载时点击侧栏中的它：打开后放回，不退回原会话", { timeout: 120_000 }, async t => {
+  const s = await setup(t, script, noModel([/status of 409/])); if (!s) return;
+  const { page, fixture } = s;
+  const { original, expected } = await prepare(page, fixture, "点击正在加载的新会话");
+  const snapshots = await routeSnapshots(page, original, () => new Promise(() => {}));
+  await submit(page);
+  await trustWhile(page, async () => snapshots.landed() && (await toasts(page)).some(item => piRejected.test(item)));
+  assert.equal(await chatId(page), null, "新会话还在加载");
+  const row = page.locator(`[data-node-id="pane:session:${snapshots.landed()}"]`);
+  try { await row.waitFor({ timeout: 10_000 }); }
+  catch (error) { console.error("侧栏中没有新会话", await pageState(page)); throw error; }
+  await row.click();
+  try { await until(async () => (await chatId(page)) === snapshots.landed() && JSON.stringify(await composerContent(page)) === JSON.stringify(expected)); }
+  catch (error) { console.error("没有放回", await pageState(page)); throw error; }
+  await page.waitForTimeout(1000);
+  await assertToasts(page, piRejected);
+  assert.deepEqual(await leftovers(page), []);
+});
+
+test("#42 自动重试已放弃后拒绝才到达：原会话的记录兜底，之后重试打开新会话时放回", { timeout: 150_000 }, async t => {
+  const s = await setup(t, script, noModel([/status of 409/, /status of 503/])); if (!s) return;
+  const { page, fixture } = s;
+  const { original, expected } = await prepare(page, fixture, "重试放弃后才被拒绝");
+  let failing = true;
+  const snapshots = await routeSnapshots(page, original, route => failing ? unavailable(route) : route.continue());
+  let release; const held = new Promise(resolve => { release = resolve; }); let answered = false;
+  await page.route("**/api/sessions/*/control", async route => {
+    const response = await route.fetch(); answered = true;
+    await held; await route.fulfill({ response });
+  });
+  try {
+    await submit(page);
+    await trustWhile(page, () => answered && snapshots.landed());
+    await byId(page, "open-retry").waitFor({ timeout: 45_000 });
+  } finally { release(); }
+  await until(async () => (await inflightOf(page, original)).length === 0);
+  await until(async () => (await toasts(page)).some(item => piRejected.test(item)));
+  try { assert.equal((await restoredOf(page, original)).length, 1, "拒绝到达时写入原会话的记录"); }
+  catch (error) { console.error(await pageState(page)); throw error; }
+  failing = false;
+  await byId(page, "open-retry").click();
+  try { await until(async () => (await chatId(page)) === snapshots.landed() && JSON.stringify(await composerContent(page)) === JSON.stringify(expected)); }
+  catch (error) { console.error("重试后没有放回", await pageState(page)); throw error; }
+  await page.waitForTimeout(1000);
+  await assertToasts(page, piRejected);
+  assert.deepEqual(await leftovers(page), []);
+});
+
+test("#42 冷启动发送成功的响应先于替换事件、新会话快照失败：立即结束在途提交，刷新后不取回已送达的消息", { timeout: 120_000 }, async t => {
+  const s = await setup(t, { fallback: { segments: [{ type: "text", text: "收到" }] } }, { allowedErrors: [/status of 503/] }); if (!s) return;
+  const { page, fixture } = s;
+  // 服务端推给页面的帧从替换事件起扣住，使成功响应先到、由响应跟随。
+  let holding = false; let released = false; const queued = [];
+  await page.routeWebSocket(/\/ws$/, ws => {
+    const server = ws.connectToServer();
+    ws.onMessage(message => server.send(message));
+    server.onMessage(message => {
+      if (!released && !holding && String(message).includes('"pane_session_replaced"')) holding = true;
+      if (holding && !released) queued.push(message); else ws.send(message);
+    });
+  });
+  await page.reload(); await byId(page, "sidebar").waitFor();
+  const { original } = await prepare(page, fixture, "成功送达的第一条消息");
+  const snapshots = await routeSnapshots(page, original, unavailable);
+  let accepted = false;
+  page.on("response", response => { if (isControl(response) && response.status() === 200) response.json().then(body => { if (body.status === "accepted") accepted = true; }).catch(() => {}); });
+  await submit(page);
+  await trustWhile(page, () => accepted && snapshots.landed());
+  assert.equal(holding, true, "替换事件确实被扣住");
+  try { await until(async () => (await inflightOf(page, original)).length === 0, 3000); }
+  catch (error) { console.error("在途记录没有立即删除", await pageState(page)); throw error; }
+  released = true;
+  await page.reload();
+  await page.waitForFunction(() => document.querySelector('[data-testid="chat"]')?.dataset.sessionId);
+  await page.waitForTimeout(2500);
+  assert.deepEqual(await composerContent(page), empty, "刷新后不放回已送达的消息：" + await pageState(page));
+  assert.deepEqual((await toasts(page)).filter(item => /放回/.test(item)), []);
+  assert.deepEqual(await leftovers(page), []);
+  assert.equal((await requests(s)).length, 1, "模型只调用一次");
+});
+
+test("#42 跟随到新会话后切走再回到它，拒绝才到达：保持原有行为，不放进新会话、不提示", { timeout: 120_000 }, async t => {
+  const s = await setup(t, { fallback: { segments: [{ type: "text", text: "收到" }] } }, { allowedErrors: [/status of 409/] }); if (!s) return;
+  const { page, fixture } = s;
+  await archive(fixture, "other", "别的会话");
+  await byId(page, "refresh-tree").click();
+  // 新会话要能从侧栏回去，须已写入存档（有回复）。由另一个客户端在原会话冷启动并得到回复；发送页的请求不交给服务端，
+  // 最后按服务端对“本请求冷启动后被拒绝”的响应格式回复它（409 rpcRejected，带新会话的 sessionId），只验证页面的归属判断。
+  let intercepted = false; let release; const held = new Promise(resolve => { release = resolve; });
+  await page.route("**/api/sessions/*/control", async route => {
+    if (!/"prompt"/.test(route.request().postData() ?? "")) return route.continue();
+    intercepted = true;
+    const landed = await held;
+    await route.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify({ error: "rpcRejected", message: "No API key found（注入的拒绝）", sessionId: landed }) });
+  });
+  let landed;
+  try {
+    const { original } = await prepare(page, fixture, "切走再回来之前发出的消息");
+    await submit(page);
+    await until(() => intercepted);
+    const other = control(s.server, await snapshot(s.server, original), { type: "prompt", message: "另一个客户端的消息" });
+    await trustWhile(page, async () => { const id = await chatId(page); return id && id !== original; });
+    landed = await chatId(page);
+    const sent = await other; assert.equal(sent.code, 200, JSON.stringify(sent));
+    await until(async () => (await requests(s)).length === 1 && (await snapshot(s.server, landed)).status === "idle");
+    await byId(page, "composer").waitFor();
+    await byId(page, "session-item").filter({ hasText: "别的会话" }).click();
+    await page.waitForFunction(() => document.querySelector('[data-testid="chat"]')?.dataset.sessionId === "other");
+    await byId(page, "refresh-tree").click();
+    await byId(page, "session-item").filter({ hasText: "另一个客户端的消息" }).click();
+    await page.waitForFunction(id => document.querySelector('[data-testid="chat"]')?.dataset.sessionId === id, landed);
+    await byId(page, "composer").waitFor();
+    release(landed);
+    await until(async () => (await inflightOf(page, original)).length === 0);
+    await page.waitForTimeout(1500);
+    assert.equal(await chatId(page), landed);
+    assert.deepEqual(await composerContent(page), empty, "新会话的输入框不放回：" + await pageState(page));
+    assert.deepEqual((await toasts(page)).filter(item => /No API key|放回/.test(item)), [], "不提示");
+    assert.equal((await restoredOf(page, original)).length, 1, "内容照原有行为交给原会话");
+  } finally { release(landed); await page.unrouteAll({ behavior: "wait" }); }
 });
