@@ -155,13 +155,13 @@ export class PluginHost {
       return structuredClone({ actions, panels, renderers });
     });
   }
-  /** 面板内容；page 只用于 timeline 加载更多，不带 page 时不向插件传第三个参数。返回前按 plugin-api.md“面板”校验。 */
+  /** 面板内容；page 只用于 timeline 加载更多，不带 page 时不向插件传第三个参数。返回前按 plugin-api.md“面板”校验，返回 JSON 往返后的副本。 */
   async panel(source: string, panelId: string, nodeId?: string, page?: PanelPage): Promise<PanelContent> {
     const { panels } = await this.catalog(source);
     assert(panels.some((panel) => panel.id === panelId), "panelMissing", "面板不存在", 404);
     return this.runtime.call(source, "panels.content", async (plugin) => {
       const value = page ? await plugin.panels!.content(panelId, nodeId, { ...page }) : await plugin.panels!.content(panelId, nodeId);
-      return structuredClone(checkPanelContent(value, page));
+      return checkPanelContent(value, page);
     });
   }
   private nodes(source: string, nodes: TreeNode[], plugin: PanePlugin): TreeNode[] {
