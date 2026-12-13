@@ -170,41 +170,43 @@ export function ChoiceView() {
   );
 }
 
+/** 检查提示是否显示出来的间隔。 */
+const EXPOSE_CHECK_MS = 200;
+
 /**
- * 提示的自动消失（普通提示和 info、warning 级的插件通知共用）。ms 为 null 时不自动消失。计时只在提示显示出来、鼠标不在提示上时进行：
- * - 显示出来：提示在视口和提示列的可见范围内露出至少 40px（不足 40px 高的提示整条露出），并且没有被别的元素盖住
- *   （IntersectionObserver 的 trackVisibility，如弹窗遮罩、输入框的补全列表、窄窗口的侧栏）。提示列太矮、被滚到可见区外或被盖住时暂停，
- *   提示不会在用户看不到的时候消失；
- * - 鼠标停在提示上时暂停，移开后按剩余时间继续；提示出现时鼠标已在它的位置上也算停在上面。
+ * 提示是否显示出来：在视口和提示列（父元素）的可见范围内露出至少 40px（不足 40px 高的提示整条露出），
+ * 并且露出部分的中心经 document.elementFromPoint 取到提示本身，即没有被弹窗遮罩、输入框的补全列表等盖住。
+ * 不用 IntersectionObserver 的 trackVisibility：它把相邻提示的阴影也算作遮挡，多条提示时只有画在最后的一条算显示出来。
+ */
+function exposed(el: HTMLElement): boolean {
+  const r = el.getBoundingClientRect();
+  const clip = el.parentElement?.getBoundingClientRect();
+  const top = Math.max(r.top, clip?.top ?? 0, 0), bottom = Math.min(r.bottom, clip?.bottom ?? innerHeight, innerHeight);
+  const left = Math.max(r.left, clip?.left ?? 0, 0), right = Math.min(r.right, clip?.right ?? innerWidth, innerWidth);
+  if (right - left < 1 || bottom - top < Math.min(r.height, 40) - 1) return false;
+  const hit = document.elementFromPoint((left + right) / 2, (top + bottom) / 2);
+  return !!hit && el.contains(hit);
+}
+
+/**
+ * 提示的自动消失（普通提示和 info、warning 级的插件通知共用）。ms 为 null 时不自动消失。计时只在提示显示出来（见 exposed）、
+ * 鼠标不在提示上时进行，每 EXPOSE_CHECK_MS 检查一次：提示列太矮、提示被滚到可见区外、被盖住或鼠标停在上面时暂停，
+ * 提示不会在用户看不到的时候消失。鼠标是否在提示上按 :hover 判断，提示出现时鼠标已在它的位置上也算停在上面。
  * 返回值展开到提示的根元素上。
  */
 export function useAutoDismiss(ms: number | null, done: () => void) {
   const ref = useRef<HTMLDivElement>(null);
-  const state = useRef({ hovered: false, shown: false, timer: null as ReturnType<typeof pausableTimer> | null });
-  const update = () => {
-    const s = state.current;
-    if (!s.timer) return;
-    if (s.shown && !s.hovered) s.timer.resume(); else s.timer.pause();
-  };
+  const check = useRef<() => void>(() => {});
   useEffect(() => {
     const el = ref.current;
     if (ms === null || !el) return;
-    const s = state.current;
-    s.timer = pausableTimer(ms, done);
-    s.hovered = s.hovered || el.matches(":hover");
-    const observer = new IntersectionObserver(([entry]) => {
-      const visible = (entry as IntersectionObserverEntry & { isVisible?: boolean }).isVisible ?? true;
-      s.shown = entry.isIntersecting && visible && entry.intersectionRect.height >= Math.min(entry.boundingClientRect.height, 40) - 1;
-      update();
-    }, { threshold: Array.from({ length: 21 }, (_, i) => i / 20), trackVisibility: true, delay: 100 } as IntersectionObserverInit);
-    observer.observe(el);
-    return () => { observer.disconnect(); s.timer?.cancel(); s.timer = null; };
+    const timer = pausableTimer(ms, done);
+    check.current = () => { if (exposed(el) && !el.matches(":hover")) timer.resume(); else timer.pause(); };
+    check.current();
+    const poll = setInterval(() => check.current(), EXPOSE_CHECK_MS);
+    return () => { clearInterval(poll); check.current = () => {}; timer.cancel(); };
   }, []);
-  return {
-    ref,
-    onMouseEnter: () => { state.current.hovered = true; update(); },
-    onMouseLeave: () => { state.current.hovered = false; update(); },
-  };
+  return { ref, onMouseEnter: () => check.current(), onMouseLeave: () => check.current() };
 }
 
 /** 弹窗挂载期间计入 modalCount（Modal 和 PluginDialogs.tsx 的 Shell 调用），提示列据此设为 inert。 */

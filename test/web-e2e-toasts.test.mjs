@@ -169,9 +169,10 @@ async function assertVisible(page, locator, label) {
     const shown = whole ? r.top >= top - 1 && r.bottom <= bottom + 1 : r.top >= top - 1 && r.top + 20 <= bottom;
     const y = Math.max(r.top, top) + Math.min(12, r.height / 2);
     const hit = document.elementFromPoint(r.left + r.width / 2, y);
-    return { shown, hit: !!hit && el.contains(hit), toast: [r.top, r.bottom].map(Math.round), column: [top, bottom].map(Math.round) };
+    const cx = column ? column.getBoundingClientRect() : { left: 0, right: innerWidth };
+    return { shown: shown && r.width >= 1, hit: !!hit && el.contains(hit), toast: [r.top, r.bottom].map(Math.round), column: [top, bottom].map(Math.round), x: [r.left, r.right, cx.left, cx.right].map(Math.round) };
   });
-  assert.ok(result.shown, `${label}：提示（纵坐标 ${result.toast}）应在提示列的可见区（${result.column}）内`);
+  assert.ok(result.shown, `${label}：提示（纵坐标 ${result.toast}）应在提示列的可见区（${result.column}）内，横坐标（提示、提示列）${result.x}`);
   assert.ok(result.hit, `${label}：提示（纵坐标 ${result.toast}）上部应能点中`);
 }
 
@@ -479,7 +480,7 @@ test("#43 窄窗口侧栏展开（第二轮 P1）：700×700 下没有打开会�
   // 没有打开会话：带“打开”的 sticky 通知。
   plugin().notify({ id: "narrow-open", level: "info", title: "任务甲有新的结果", nodeId: "uitest:session:a", sticky: true });
   const note = byId(page, "notification").filter({ hasText: "任务甲有新的结果" });
-  await note.waitFor();
+  await note.waitFor({ state: "attached" });
   await assertVisible(page, note, "没有打开会话");
   const width = await note.evaluate(el => el.getBoundingClientRect().width);
   assert.ok(width >= 200, `通知宽 ${width}，应不小于 200`);
