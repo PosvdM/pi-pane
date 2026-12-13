@@ -6,7 +6,7 @@ import { api, newId } from "../lib/api.ts";
 import { blobUrl } from "../lib/blobs.ts";
 import { displayQueued, imageIds, isEmpty, normalize, parseSlash, plainText } from "../lib/draft.ts";
 import { checkImages, uploadImage } from "../lib/images.ts";
-import { beginSubmit, clearNotice, finishSubmit } from "../lib/restored.ts";
+import { beginSubmit, clearNotice, finishSubmit, type Handoff } from "../lib/restored.ts";
 import { closeSession, control, current, editorText, navigation, outcomeUnknown, stopRun, type ControlOutcome } from "../lib/session.ts";
 import type { ModelState } from "../lib/session-model.ts";
 import { useStore } from "../lib/store.ts";
@@ -312,7 +312,7 @@ export function Composer({ sessionId, model, commands }: { sessionId: string; mo
     setBusy(true);
     let result: Awaited<ReturnType<typeof submit>> = { end: "unknown" };
     try { result = await submit(nodes, command, stale, flight.at, delivery, forced); }
-    finally { finishSubmit(localStorage, flight, result.end, result.target); el.removeAttribute("aria-busy"); setBusy(false); }
+    finally { finishSubmit(localStorage, flight, result.end, result.handoff); el.removeAttribute("aria-busy"); setBusy(false); }
     if (!result.conflict) return;
     // 用户看到的状态已过期：草稿已放回输入框，按最新状态请用户重新确认，不自动重发。
     const latest = current.get()?.model?.view;
@@ -327,9 +327,9 @@ export function Composer({ sessionId, model, commands }: { sessionId: string; mo
 
   /**
    * 执行一次提交，返回结果：sent、failed（确定没有执行）或 unknown；conflict 表示需要用户重新确认送达方式；
-   * target 为放回内容的会话（见 finishSubmit），省略时为提交时的会话。
+   * handoff 为冷启动换了会话 id 时把内容交给新会话的条件（见 finishSubmit）。
    */
-  async function submit(nodes: DraftNode[], command: { name: string; args: string } | null, stale: () => boolean, since: number, delivery?: "steer" | "follow_up", forced?: "prompt" | "steer" | "follow_up"): Promise<{ end: "sent" | "failed" | "unknown"; conflict?: boolean; target?: string }> {
+  async function submit(nodes: DraftNode[], command: { name: string; args: string } | null, stale: () => boolean, since: number, delivery?: "steer" | "follow_up", forced?: "prompt" | "steer" | "follow_up"): Promise<{ end: "sent" | "failed" | "unknown"; conflict?: boolean; handoff?: Handoff }> {
     let viaPrompt = false;
     if (command) {
       const outcome = await slash(command.name, command.args);
@@ -349,12 +349,11 @@ export function Composer({ sessionId, model, commands }: { sessionId: string; mo
       return { end: "sent" };
     }
     const end = outcomeUnknown(outcome.error) ? "unknown" as const : "failed" as const;
-    // 冷启动换了会话 id（服务端在错误中报告）：本页正在看新会话（已跟随或正在打开）时照常提示，内容放回新会话的输入框；
-    // 否则不提示，内容照原样交给提交时的会话（architecture.md“提交即清空”）。这类错误都发生在启动之后，没有需要重新确认的冲突。
-    if (outcome.landed) {
-      if (current.get()?.id !== outcome.landed) return { end };
-      toast(outcome.error.message, "error");
-      return { end, target: outcome.landed };
+    // 冷启动换了会话 id（服务端在错误中报告）：发送后本页一直跟在新会话上、正在看它（已打开或正在打开）时照常提示，
+    // 内容由 finishSubmit 按 handoff 决定放进新会话还是留在原会话（architecture.md“提交即清空”）。这类错误都发生在启动之后，没有需要重新确认的冲突。
+    if (outcome.handoff) {
+      if (current.get()?.id === outcome.handoff.target && outcome.handoff.intact()) toast(outcome.error.message, "error");
+      return { end, handoff: outcome.handoff };
     }
     if (stale()) return { end };
     if (outcome.error.code === "unsupportedCommand") { toast(outcome.error.message, "warning"); return { end }; }

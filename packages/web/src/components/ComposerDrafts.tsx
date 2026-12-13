@@ -3,7 +3,7 @@
 // 编辑延迟写入，页面隐藏、关闭或刷新、卸载时立即写入。存储与判断都在 restored.ts。
 import { useLayoutEffect, useRef } from "preact/hooks";
 import { prependDrafts } from "../lib/draft.ts";
-import { ADOPT_SETTLE_MS, addNotice, adoptDrafts, attachComposer, batchPrefix, clearNotice, draftPrefix, loadDraft, loadNotice, noticeChanged, noticeKey, recoverFlights, saveDraft, takePending, unsavedSessions, watchOwner } from "../lib/restored.ts";
+import { ADOPT_SETTLE_MS, addNotice, adoptDrafts, attachComposer, batchPrefix, clearNotice, draftPrefix, loadDraft, loadNotice, noticeChanged, noticeKey, recoverFlights, saveDraft, takeHeld, takePending, unsavedSessions, watchOwner } from "../lib/restored.ts";
 import { useStore } from "../lib/store.ts";
 import { ownTab, TAB_ID } from "../lib/tab.ts";
 import { toast } from "../lib/ui-state.ts";
@@ -92,6 +92,8 @@ export function useComposerDrafts(sessionId: string, surface: DraftSurface): Com
         return saveDraft(localStorage, sessionId, ownTab(), merged);
       }).then((held) => { if (alive) held.forEach(watch); });
     };
+    // 冷启动换了会话 id、本页一直跟到这个会话时，把没有送达的内容从原会话的待放回记录移进来。
+    void takeHeld(localStorage, sessionId);
     take(); recover(); adopt();
     const onVisible = () => { if (document.visibilityState === "visible") adopt(); else flush(); };
     document.addEventListener("visibilitychange", onVisible);

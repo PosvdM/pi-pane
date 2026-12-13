@@ -1,6 +1,7 @@
 // 输入框草稿的保存、在途提交，以及停止、关闭或提交失败时取回的草稿（architecture.md“取回草稿的交付”）。
 // 取回的草稿一律放回所属会话的输入框，不经确认框：该会话的输入框在本标签页挂载时直接放回；
-// 未挂载时每批存成一条独立的待放回记录，输入框挂载时取走。冷启动换了会话 id 时，提交失败的内容在本页内存中等新会话的输入框（finishSubmit）。
+// 未挂载时每批存成一条独立的待放回记录，输入框挂载时取走。冷启动换了会话 id 时，提交失败的内容照样先存成原会话的记录，
+// 本页一直跟到新会话、新会话的输入框挂载时才移过去（finishSubmit、takeHeld）。
 // localStorage 写入失败（如超出配额）时记录暂存在内存，只保留到页面关闭前，由输入框显示错误提示。
 // 纯逻辑，Storage 和 Web Locks 由调用方传入，可在 Node.js 中测试。
 import { isEmpty, normalize } from "./draft.ts";
@@ -218,10 +219,18 @@ export function deliverRestored(storage: Storage, sessionId: string, drafts: Res
   if (!kept.length) return "none";
   const composer = composers.get(sessionId);
   if (composer) { composer.deliver(kept, message); return "composer"; }
-  // 每批一个键，写入不需要读取旧值，取走时也只删除读到的键，跨标签页不会覆盖或误删其他批次。
+  return storeBatch(storage, sessionId, kept).saved ? "stored" : "memory";
+}
+
+/**
+ * 把一批草稿存成 sessionId 的一条待放回记录，不交给已挂载的输入框。返回记录的键，saved 为假时写入失败、记录暂存在内存。
+ * 每批一个键，写入不需要读取旧值，取走时也只删除读到的键，跨标签页不会覆盖或误删其他批次。
+ */
+function storeBatch(storage: Storage, sessionId: string, drafts: RestoredDraft[]): { key: string; saved: boolean } {
   const prefix = batchPrefix(sessionId);
-  const batch: Batch = { at: nextAt(storage, prefix), drafts: kept };
-  return persist(storage, sessionId, prefix + suffix(batch.at), JSON.stringify(batch)) ? "stored" : "memory";
+  const batch: Batch = { at: nextAt(storage, prefix), drafts };
+  const key = prefix + suffix(batch.at);
+  return { key, saved: persist(storage, sessionId, key, JSON.stringify(batch)) };
 }
 
 /**
@@ -231,10 +240,6 @@ export function deliverRestored(storage: Storage, sessionId: string, drafts: Res
 export function takePending(storage: Storage, sessionId: string): boolean {
   const composer = composers.get(sessionId);
   if (!composer) return false;
-  // 本页等这个输入框挂载的放回内容（见 finishSubmit）先交付，提示沿用结束提交时定的。
-  const mine = held.filter((entry) => entry.target === sessionId);
-  held = held.filter((entry) => entry.target !== sessionId);
-  for (const entry of mine) composer.deliver(entry.drafts, entry.message);
   const batches: { key: string; batch: Batch }[] = [];
   for (const key of keys(storage, batchPrefix(sessionId))) {
     const batch = parse(storage, key);
@@ -242,7 +247,7 @@ export function takePending(storage: Storage, sessionId: string): boolean {
       batches.push({ key, batch: { at: Number(batch.at) || 0, drafts: batch.drafts.map((d: any) => ({ nodes: normalize(d.nodes), uncertain: d.uncertain === true })) } });
     } else persist(storage, sessionId, key, null);
   }
-  if (!batches.length) return mine.length > 0;
+  if (!batches.length) return false;
   batches.sort((a, b) => b.batch.at - a.batch.at || (a.key < b.key ? 1 : -1));
   composer.deliver(batches.flatMap(({ batch }) => batch.drafts), "取回的消息已放回输入框");
   for (const { key } of batches) persist(storage, sessionId, key, null);
@@ -277,31 +282,54 @@ export function beginSubmit(storage: Storage, sessionId: string, nodes: DraftNod
 }
 
 /**
- * 本页等新会话输入框挂载的放回内容：冷启动换了会话 id、页面正在打开新会话 target 时结束的提交（见 finishSubmit）。
- * 只在本页内存中，不写按会话共用的待放回记录，其他标签页取不到；target 的输入框在本页挂载时由 takePending 取走。
- * 本页不再打开 target（导航到别处、打开失败放弃、关闭或刷新）时由 releaseHeld 退回原会话 origin。
+ * 冷启动换了会话 id 的提交交给新会话 target 的条件（session.ts 的 control 给出）：intact 为发送后本页的每次导航都去了 target，
+ * broken 为已有一次导航确定去了别处（之后不会再变回 intact）；release 在交接结束后调用，不再跟踪导航。
  */
-let held: { origin: string; target: string; drafts: RestoredDraft[]; message: string | null }[] = [];
+export interface Handoff { target: string; intact(): boolean; broken(): boolean; release(): void }
 
-/** 把本页等待中的放回内容退回原会话（按 deliverRestored，与没有换会话时的提交失败相同）；keep 为本页仍在打开的会话，等它的保留。 */
-export function releaseHeld(storage: Storage, keep?: string): void {
-  const released = held.filter((entry) => entry.target !== keep);
-  if (!released.length) return;
-  held = held.filter((entry) => entry.target === keep);
-  for (const entry of released) deliverRestored(storage, entry.origin, entry.drafts, entry.message);
+/**
+ * 要交给新会话的放回内容：内容已存成原会话 origin 的待放回记录 key（兜底，与没有换会话时相同），target 的输入框在本页挂载、
+ * 交接仍完整时由 takeHeld 移过去，之后才删除 origin 的记录。这里只是标记，不是唯一副本：页面关闭、刷新或交接断了时什么都不用做。
+ */
+let held: { origin: string; key: string; handoff: Handoff; drafts: RestoredDraft[]; message: string | null }[] = [];
+
+/**
+ * target 的输入框在本页挂载时调用：把交给它的放回内容从原会话的待放回记录移进输入框。在原会话待放回记录的锁内核对
+ * （与其他标签页取走原会话的记录串行）：输入框仍挂载、交接仍完整、原会话的那条记录还在，才放进输入框（立即保存），之后删除那条记录。
+ * 记录已不在（另一标签页挂着原会话，已按原有行为取走）时放弃。交接已断的标记一并清掉。
+ */
+export async function takeHeld(storage: Storage, target: string, locks: Locks | null = defaultLocks()): Promise<void> {
+  held = held.filter((entry) => { if (!entry.handoff.broken()) return true; entry.handoff.release(); return false; });
+  for (const entry of held.filter((item) => item.handoff.target === target)) {
+    const move = () => {
+      const composer = composers.get(target);
+      if (!held.includes(entry) || !composer || !entry.handoff.intact()) return;
+      held = held.filter((item) => item !== entry); entry.handoff.release();
+      if (read(storage, entry.key) === null) return;
+      composer.deliver(entry.drafts, entry.message);
+      persist(storage, entry.origin, entry.key, null);
+    };
+    if (locks) await locks.request(batchPrefix(entry.origin), move); else move();
+  }
 }
 
 /**
  * 结束在途提交。sent：已送达，丢弃记录；failed：确定没有执行，原样放回该会话；
  * unknown：结果无法确认，放回并标记归属不明。放回不覆盖输入框中的现有内容，之后才删除记录。
- * target：冷启动换了会话 id、本页正在看新会话时为新会话。它的输入框在本页挂载就直接放回，否则在本页内存中等它挂载（held）。
+ * handoff：冷启动换了会话 id（architecture.md“提交即清空”）。新会话的输入框已在本页挂载、交接完整时直接放进去（输入框立即保存）；
+ * 否则照没有换会话时存成原会话的待放回记录，交接没断时另记标记，等新会话的输入框挂载时由 takeHeld 移过去。
  */
-export function finishSubmit(storage: Storage, flight: Flight, end: "sent" | "failed" | "unknown", target = flight.sessionId): void {
+export function finishSubmit(storage: Storage, flight: Flight, end: "sent" | "failed" | "unknown", handoff?: Handoff): void {
   const drafts = [{ nodes: flight.nodes, uncertain: end === "unknown" }]; const message = end === "unknown" ? "结果无法确认的消息已放回输入框" : null;
-  if (end !== "sent" && target !== flight.sessionId && !isEmpty(flight.nodes)) {
-    const composer = composers.get(target);
-    if (composer) composer.deliver(drafts, message); else held.push({ origin: flight.sessionId, target, drafts, message });
-  } else if (end !== "sent") deliverRestored(storage, flight.sessionId, drafts, message);
+  const composer = handoff && composers.get(handoff.target);
+  if (end === "sent" || isEmpty(flight.nodes)) handoff?.release();
+  else if (!handoff || handoff.broken()) { handoff?.release(); deliverRestored(storage, flight.sessionId, drafts, message); }
+  else if (composer && handoff.intact()) { handoff.release(); composer.deliver(drafts, message); }
+  else {
+    // 不交给原会话已挂载的输入框：错误先于替换事件到达时，页面已开始打开新会话，原会话的输入框随后卸载。
+    const { key } = storeBatch(storage, flight.sessionId, drafts);
+    held.push({ origin: flight.sessionId, key, handoff, drafts, message });
+  }
   persist(storage, flight.sessionId, flight.key, null);
   live.get(flight.key)?.();
   live.delete(flight.key);

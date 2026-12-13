@@ -14,7 +14,7 @@ import { BridgeBroker } from "./bridge.js";
 import { ControlQueue, RequestLedger } from "./control.js";
 import { CLEARED_SAVE_TIMEOUT_MS, RpcSubprocessDriver, verifyStopped, type ClearedQueue, type DriverHandle, type DriverOptions } from "./driver.js";
 import { DraftOutbox, type SavedDraft, type SavedDrafts, type SavedDraftsReason } from "./draft-outbox.js";
-import { assert, duration, PaneError } from "./errors.js";
+import { assert, duration, PaneError, Relocated } from "./errors.js";
 import { SessionModel } from "./model.js";
 import { fileKey, PiStore, readSession, type Entry } from "./store.js";
 import { TrustDecisions } from "./trust.js";
@@ -35,13 +35,9 @@ interface QueueCapture { mirror: QueueMirror; encoded: Map<string, DraftNode[]> 
 /** 清出的文字及对应的原草稿；keys 为已取回、需要释放的编码草稿记录。 */
 interface ClearedDrafts { texts: string[]; drafts: DraftNode[][]; uncertain: DraftNode[][]; keys: string[] }
 const mutations = new Set(["prompt", "steer", "follow_up", "stop", "close", "restart", "set_model", "set_thinking_level", "compact", "new_session", "fork", "clone", "set_session_name", "export"]);
-/**
- * 控制请求冷启动 pi 后会话换成了 landed 时，错误带上它（PaneErrorBody.sessionId）。另建错误对象：同一个错误（如停止抢占的
- * controlPreempted）可能同时交给多个请求，不能改它。非 PaneError 的内部错误仍按 500“服务端处理失败”返回。
- */
+/** 控制请求冷启动 pi 后会话换成了 landed 时，错误带上它（PaneErrorBody.sessionId），其余照原错误返回（Relocated）。 */
 function relocated(error: unknown, id: string, landed: string | undefined): unknown {
-  if (landed === undefined || landed === id) return error;
-  return error instanceof PaneError ? new PaneError(error.code, error.message, error.status, error.detail, landed) : new PaneError("internalError", "服务端处理失败", 500, error, landed);
+  return landed === undefined || landed === id ? error : new Relocated(error, landed);
 }
 export interface SessionManagerOptions extends DriverOptions { idleReclaimMs?: number }
 export class Sessions {
