@@ -260,17 +260,21 @@ test("#43 已滚到底的聊天记录收到通知后仍停在底部（第一轮 
   await idle(s);
   const measure = () => page.evaluate(() => {
     const messages = document.querySelector('[data-testid="chat"] .messages');
-    const last = [...messages.querySelectorAll(".msg")].at(-1).getBoundingClientRect();
+    const item = messages && [...messages.querySelectorAll(".msg")].at(-1);
+    if (!item) return null;
+    const last = item.getBoundingClientRect();
     const box = messages.getBoundingClientRect();
     return { height: messages.clientHeight, scrollTop: Math.round(messages.scrollTop), atBottom: messages.scrollHeight - messages.scrollTop - messages.clientHeight < 2, last: [Math.round(last.top), Math.round(last.bottom)], bottom: Math.round(box.bottom) };
   });
-  await until(async () => (await measure()).atBottom);
-  const before = await measure();
+  // 消息区重新渲染的瞬间可能没有消息，取到完整的一次再比较。
+  let before;
+  await until(async () => (before = await measure())?.atBottom);
   assert.ok(before.scrollTop > 0, "消息区可以滚动");
   plugin().notify({ id: "sticky-plain", level: "info", title: "需要手动关闭的通知，没有正文", sticky: true });
   await byId(page, "notification").filter({ hasText: "没有正文" }).waitFor();
   await page.waitForTimeout(300);
-  const after = await measure();
+  let after;
+  await until(async () => !!(after = await measure()));
   assert.equal(after.height, before.height, "消息区高度不变");
   assert.ok(after.atBottom, "消息区仍滚在底部");
   assert.deepEqual(after.last, before.last, "最后一条消息的位置不变");
@@ -477,6 +481,8 @@ test("#43 窄窗口侧栏展开（第二轮 P1）：700×700 下没有打开会�
   await page.setViewportSize({ width: 700, height: 700 });
   await byId(page, "sidebar").waitFor();
   assert.ok(await page.evaluate(() => !document.querySelector(".layout").classList.contains("no-sidebar")), "侧栏默认展开");
+  // 插件树出现后页面才收到插件的推送，再发通知。
+  await page.locator('[data-node-id="uitest:session:a"]').first().waitFor();
   // 没有打开会话：带“打开”的 sticky 通知。
   plugin().notify({ id: "narrow-open", level: "info", title: "任务甲有新的结果", nodeId: "uitest:session:a", sticky: true });
   const note = byId(page, "notification").filter({ hasText: "任务甲有新的结果" });
@@ -625,6 +631,8 @@ test("#43 窄窗口没有打开会话（第二轮 P2）：侧栏收起时通知�
   await byId(page, "sidebar").waitFor();
   if (!await page.evaluate(() => document.querySelector(".layout").classList.contains("no-sidebar"))) await page.locator(".sidebar-toggle").click();
   await page.setViewportSize({ width: 400, height: 620 });
+  // 插件树出现后页面才收到插件的推送，再发通知。
+  await page.locator('[data-node-id="uitest:session:a"]').first().waitFor({ state: "attached" });
   plugin().notify({ id: "short", level: "info", title: "短通知", sticky: true });
   const note = byId(page, "notification").filter({ hasText: "短通知" });
   await note.waitFor();
