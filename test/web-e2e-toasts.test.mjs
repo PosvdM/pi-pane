@@ -620,9 +620,10 @@ test("#43 鼠标先停在提示出现的位置（第二轮 P2）：插件通知�
 test("#43 窄窗口没有打开会话（第二轮 P2）：侧栏收起时通知不盖住“☰”", { timeout: 120_000 }, async t => {
   const s = await setup(t, { fallback: { segments: [{ type: "text", text: "好的" }] } }, { serverOptions: () => ({ plugins: [pluginDir] }) }); if (!s) return;
   const { page } = s;
-  await page.setViewportSize({ width: 400, height: 620 });
+  // 先在宽窗口收起侧栏再缩窄：窄窗口下展开的侧栏浮层盖住“☰”（main 也是这样），收起要在宽窗口里点。
   await byId(page, "sidebar").waitFor();
   if (!await page.evaluate(() => document.querySelector(".layout").classList.contains("no-sidebar"))) await page.locator(".sidebar-toggle").click();
+  await page.setViewportSize({ width: 400, height: 620 });
   plugin().notify({ id: "short", level: "info", title: "短通知", sticky: true });
   const note = byId(page, "notification").filter({ hasText: "短通知" });
   await note.waitFor();
