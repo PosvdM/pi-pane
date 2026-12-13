@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { prependDrafts } from "../packages/web/src/lib/draft.ts";
 import {
   ADOPT_SETTLE_MS, FLIGHT_GRACE_MS, FLIGHT_STALE_MS, addNotice, adoptDrafts, attachComposer, batchPrefix, beginSubmit, clearNotice, deliverRestored, draftKey, draftPrefix, encodeId,
-  finishSubmit, flightPrefix, FLIGHT_HELD_RECHECK_MS, legacyDraftKey, legacyLock, loadDraft, loadNotice, noticeKey, recoverFlights, saveDraft, takePending, unsavedSessions, watchOwner,
+  finishSubmit, flightPrefix, FLIGHT_HELD_RECHECK_MS, legacyDraftKey, legacyLock, loadDraft, loadNotice, noticeKey, recoverFlights, releaseHeld, saveDraft, takePending, unsavedSessions, watchOwner,
 } from "../packages/web/src/lib/restored.ts";
 import { tabLock } from "../packages/web/src/lib/tab.ts";
 
@@ -242,10 +242,10 @@ test("在途提交：送达后丢弃，失败原样放回、结果无法确认�
   detachBack();
 });
 
-test("在途提交：指定放回的会话时交给该会话，原会话的在途记录照常删除（冷启动换了会话 id，#42）", async () => {
+test("在途提交：冷启动换了会话 id 时放回新会话，只在本页等它的输入框挂载，不再打开时退回原会话（#42）", async () => {
   const storage = new MemoryStorage(); const locks = fakeLocks();
   const old = composer(); const detachOld = attachComposer("A", old.handle);
-  // 新会话的输入框还在加载：存成新会话的待放回记录，挂载时取走。
+  // 新会话的输入框还在加载：内容只留在本页内存，不写按会话共用的待放回记录，其他标签页取不到。
   const pending = beginSubmit(storage, "A", image("p"), locks);
   finishSubmit(storage, pending, "failed", "B");
   assert.deepEqual(old.received, [], "不放回原会话");
@@ -253,17 +253,35 @@ test("在途提交：指定放回的会话时交给该会话，原会话的在�
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert.ok(!locks.held.has(pending.key), "结束后释放锁");
   assert.equal(batchKeys(storage, "A").length, 0);
-  assert.equal(batchKeys(storage, "B").length, 1);
+  assert.equal(batchKeys(storage, "B").length, 0, "不写新会话的共用记录");
+  assert.equal(takePending(storage, "B"), false, "输入框没挂载时不取");
+  // 本页继续打开新会话（keep 为它）时保留；输入框挂载时取走，失败的不另提示。
+  releaseHeld(storage, "B");
+  assert.equal(batchKeys(storage, "A").length, 0);
   const fresh = composer(); const detachFresh = attachComposer("B", fresh.handle);
-  takePending(storage, "B");
+  assert.equal(takePending(storage, "B"), true);
   assert.deepEqual(fresh.received, [[sure(image("p"))]]);
+  assert.deepEqual(fresh.messages, [null]);
+  assert.equal(takePending(storage, "B"), false, "只交付一次");
   // 新会话的输入框已挂载：直接放回，结果无法确认时标记归属不明。
   const unknown = beginSubmit(storage, "A", text("结果未知"), locks);
   finishSubmit(storage, unknown, "unknown", "B");
   assert.deepEqual(fresh.received.at(-1), [unsure(text("结果未知"))]);
   assert.deepEqual(old.received, []);
   assert.deepEqual(flightKeys(storage, "A"), []);
-  detachFresh(); detachOld();
+  detachFresh();
+  // 本页不再打开新会话（导航到别处、打开失败放弃、关闭或刷新）：退回原会话，与没有换会话时的提交失败相同。
+  detachOld();
+  const away = beginSubmit(storage, "A", text("退回"), locks);
+  finishSubmit(storage, away, "unknown", "C");
+  assert.equal(batchKeys(storage, "C").length, 0);
+  releaseHeld(storage);
+  assert.equal(batchKeys(storage, "A").length, 1, "存成原会话的待放回记录");
+  const back = composer(); const detachBack = attachComposer("A", back.handle);
+  takePending(storage, "A");
+  assert.deepEqual(back.received, [[unsure(text("退回"))]]);
+  assert.equal(takePending(storage, "C"), false);
+  detachBack();
 });
 
 test("在途提交：页面关闭后遗留的记录按结果无法确认放回，仍有页面等待的记录不动", async () => {
