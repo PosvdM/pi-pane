@@ -277,7 +277,7 @@ export type PanelContent =
   | { type: "keyValue"; rows: { key: string; value: string }[] }
   | { type: "table"; columns: { key: string; title: string }[]; rows: TableRow[] }
   | { type: "list"; items: ListItem[] }
-  | { type: "timeline"; items: TimelineItem[]; hasMoreBefore: boolean; beforeCursor?: string }   // hasMoreBefore 为 true 时必须给 beforeCursor
+  | { type: "timeline"; items: TimelineItem[]; hasMoreBefore: boolean; beforeCursor?: string }   // 支持向上加载时，hasMoreBefore 为 true 就给 beforeCursor
   | { type: "steps"; title?: string; steps: StepItem[]; progress?: { current: number; total: number } };
 
 /** timeline 向上加载更多：取 before 之前、最新的至多 limit 条 */
@@ -295,7 +295,7 @@ export interface TableRow {
 
 export interface ListItem { id: string; title: string; subtitle?: string; badge?: string; nodeId?: string; actions?: string[] }
 
-export interface TimelineItem {        // 按序号排列的记录，如共享讨论板
+export interface TimelineItem {        // 按时间升序排列的记录，如共享讨论板
   id: string;
   seq: number;
   badge: string;

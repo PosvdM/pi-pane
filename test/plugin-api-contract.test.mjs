@@ -133,6 +133,7 @@ const panels: API.PanelContent[] = [
   { type: 'list', items: [{ id: '项', title: '条目' }] },
   { type: 'timeline', items: [{ id: '项', seq: 1, badge: '测试', author: '作者', markdown: '内容', time: origin.receivedAt }], hasMoreBefore: false },
   { type: 'timeline', items: [], hasMoreBefore: true, beforeCursor: '游标' },
+  { type: 'timeline', items: [], hasMoreBefore: true },
   { type: 'steps', steps: [{ id: '步骤', title: '测试', status: 'done' }], progress: { current: 1, total: 1 } },
 ];
 const banner: API.BannerState = { id: '提示', source: 'sample', sourceUnavailable: false, level: 'info', title: '测试' };
