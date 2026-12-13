@@ -8,36 +8,77 @@ import type { BannerState } from "../lib/types.ts";
 import { settings, updateSettings } from "../lib/settings.ts";
 import { useStore } from "../lib/store.ts";
 import { ask, overlay, toast } from "../lib/ui-state.ts";
-import type { PaneForkPoint, PaneModel, PaneSessionState, PaneSessionStats, PaneThinkingLevel } from "../lib/types.ts";
+import type { PaneForkPoint, PaneSessionState, PaneSessionStats, PaneThinkingLevel } from "../lib/types.ts";
 import { Modal } from "./Dialogs.tsx";
 
 const close = () => overlay.set(null);
 
-async function conflictAware(command: Parameters<typeof control>[0], label: string): Promise<boolean> {
+/** 切换模型或思考级别。成功时返回 null；失败时提示并返回错误文字，由弹层显示在弹层内（提示列在遮罩之下）。 */
+async function conflictAware(command: Parameters<typeof control>[0], label: string): Promise<string | null> {
   const outcome = await control(command);
-  if (outcome.ok) { toast(label); return true; }
+  if (outcome.ok) { toast(label); return null; }
   if (outcome.error.code === "revisionChanged") {
     const latest = current.get()?.model?.view.state;
-    toast(`另一个标签页刚刚修改了会话状态（当前模型 ${latest?.model ? `${latest.model.provider}/${latest.model.id}` : "未知"}，思考 ${latest?.thinkingLevel ?? "未知"}），请确认后重新选择`, "warning");
-  } else toast(outcome.error.message, "error");
-  return false;
+    const text = `另一个标签页刚刚修改了会话状态（当前模型 ${latest?.model ? `${latest.model.provider}/${latest.model.id}` : "未知"}，思考 ${latest?.thinkingLevel ?? "未知"}），请确认后重新选择`;
+    toast(text, "warning");
+    return text;
+  }
+  toast(outcome.error.message, "error");
+  return outcome.error.message;
+}
+
+/** 弹层内操作失败的错误文字，一直显示到下一次操作或关闭弹层。 */
+function ActionError({ text }: { text: string | null }) {
+  return text ? <div class="dialog-error" data-testid="action-error" role="alert">{text}</div> : null;
+}
+
+/**
+ * 弹层打开时读取的数据。读取失败时 error 为错误文字，由弹层在出问题的地方显示错误和“重试”，直到重试成功或关闭弹层；
+ * 不只靠会自动消失的提示，也不把失败显示成“没有内容”。重试期间 loading 为 true，错误和上次读到的内容都保留，
+ * 重试再次失败时换成新的错误文字。
+ */
+function useLoad<T>(load: () => Promise<T>): { value: T | undefined; error: string | null; loading: boolean; retry: () => void } {
+  const [state, setState] = useState<{ value?: T; error: string | null; loading: boolean }>({ error: null, loading: true });
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    let live = true;
+    setState((s) => ({ ...s, loading: true }));
+    load().then((value) => { if (live) setState({ value, error: null, loading: false }); },
+      (error) => { if (live) setState((s) => ({ ...s, error: (error as Error).message, loading: false })); });
+    return () => { live = false; };
+  }, [attempt]);
+  return { value: state.value, error: state.error, loading: state.loading, retry: () => setAttempt((n) => n + 1) };
+}
+
+/** 读取失败：错误文字和“重试”，一直显示到重试成功或关闭弹层；重试期间按钮显示“正在重试…”并停用。 */
+function LoadError({ what, loaded }: { what: string; loaded: { error: string | null; loading: boolean; retry: () => void } }) {
+  if (!loaded.error) return null;
+  return (
+    <div class="load-error" data-testid="load-error" role="alert">
+      <span class="error-text plain-text">读取{what}失败：{loaded.error}</span>
+      <button class="btn small-btn" data-testid="load-retry" disabled={loaded.loading} onClick={loaded.retry}>{loaded.loading ? "正在重试…" : "重试"}</button>
+    </div>
+  );
 }
 
 function ModelPicker() {
-  const [models, setModels] = useState<PaneModel[] | null>(null);
+  const loaded = useLoad(async () => (await query("models"))?.models ?? []);
+  const models = loaded.value;
   const [filter, setFilter] = useState("");
+  const [failed, setFailed] = useState<string | null>(null);
   const state = useStore(current);
   const active = state?.model?.view.state?.model;
-  useEffect(() => { query("models").then((r) => setModels(r?.models ?? []), (e) => { toast(e.message, "error"); setModels([]); }); }, []);
   const shown = (models ?? []).filter((m) => `${m.provider}/${m.id} ${m.name}`.toLowerCase().includes(filter.toLowerCase()));
   return (
     <Modal title="选择模型" onClose={close} testid="model-picker">
       <input class="text-input" placeholder="筛选" value={filter} onInput={(e) => setFilter(e.currentTarget.value)} autoFocus />
+      <ActionError text={failed} />
       <div class="options scroll">
-        {models === null && <div class="muted">加载中…</div>}
+        {loaded.error ? <LoadError what="模型列表" loaded={loaded} /> : !models && <div class="muted">加载中…</div>}
+        {models?.length === 0 && <div class="muted">没有可用的模型。</div>}
         {shown.map((m) => (
           <button key={m.provider + m.id} class={"option" + (active?.provider === m.provider && active.id === m.id ? " active" : "")}
-            onClick={async () => { if (await conflictAware({ type: "set_model", provider: m.provider, modelId: m.id }, `已切换到 ${m.name}`)) close(); }}>
+            onClick={async () => { setFailed(null); const error = await conflictAware({ type: "set_model", provider: m.provider, modelId: m.id }, `已切换到 ${m.name}`); if (error) setFailed(error); else close(); }}>
             <span>{m.name}</span><span class="muted small">{m.provider}/{m.id}{m.images ? " · 图片" : ""}{m.reasoning ? " · 思考" : ""}</span>
           </button>
         ))}
@@ -50,10 +91,14 @@ const LEVELS: PaneThinkingLevel[] = ["off", "minimal", "low", "medium", "high", 
 function ThinkingPicker() {
   const state = useStore(current);
   const level = state?.model?.view.state?.thinkingLevel;
+  const [failed, setFailed] = useState<string | null>(null);
   return (
     <Modal title="思考级别" onClose={close} testid="thinking-picker">
+      <ActionError text={failed} />
       <div class="options">
-        {LEVELS.map((l) => <button key={l} class={"option" + (l === level ? " active" : "")} onClick={async () => { if (await conflictAware({ type: "set_thinking_level", level: l }, `思考级别：${l}`)) close(); }}>{l}</button>)}
+        {LEVELS.map((l) => <button key={l} class={"option" + (l === level ? " active" : "")} onClick={async () => {
+          setFailed(null); const error = await conflictAware({ type: "set_thinking_level", level: l }, `思考级别：${l}`); if (error) setFailed(error); else close();
+        }}>{l}</button>)}
       </div>
       <p class="muted small">xhigh、max 只在模型支持时可用。</p>
     </Modal>
@@ -61,12 +106,16 @@ function ThinkingPicker() {
 }
 
 function SessionInfo() {
-  const [info, setInfo] = useState<{ state: PaneSessionState | null; stats: PaneSessionStats | null } | null>(null);
+  const loaded = useLoad(async (): Promise<{ state: PaneSessionState | null; stats: PaneSessionStats | null }> => {
+    const [state, stats] = await Promise.all([query("state"), query("stats")]);
+    return { state, stats };
+  });
+  const info = loaded.value;
   const view = useStore(current)?.model?.view;
-  useEffect(() => { Promise.all([query("state"), query("stats")]).then(([state, stats]) => setInfo({ state, stats }), (e) => toast(e.message, "error")); }, []);
   const s = info?.stats;
   return (
     <Modal title="会话信息" onClose={close} testid="session-info">
+      <LoadError what="会话信息" loaded={loaded} />
       <table class="kv">
         <tbody>
           <tr><th>会话文件</th><td>{view?.sessionFile}</td></tr>
@@ -88,12 +137,12 @@ function SessionInfo() {
 }
 
 function ForkPicker() {
-  const [points, setPoints] = useState<PaneForkPoint[] | null>(null);
-  useEffect(() => { query("forkPoints").then((r) => setPoints(r?.points ?? []), (e) => { toast(e.message, "error"); setPoints([]); }); }, []);
+  const loaded = useLoad(async (): Promise<PaneForkPoint[]> => (await query("forkPoints"))?.points ?? []);
+  const points = loaded.value;
   return (
     <Modal title="从哪条消息分叉" onClose={close} testid="fork-picker">
       <div class="options scroll">
-        {points === null && <div class="muted">加载中…</div>}
+        {loaded.error ? <LoadError what="可分叉的消息" loaded={loaded} /> : !points && <div class="muted">加载中…</div>}
         {points?.length === 0 && <div class="muted">没有可分叉的用户消息。</div>}
         {points?.map((p) => (
           <button key={p.entryId} class="option" onClick={async () => {
@@ -131,10 +180,10 @@ function NewSession() {
 /** 插件状态，以及来源插件已从配置中移除后留下的 persistent 横幅（plugin-api.md“横幅”）。 */
 function PluginSettings() {
   const state = useStore(plugins);
-  const [leftover, setLeftover] = useState<BannerState[] | null>(null);
-  const load = () => removableBanners().then(setLeftover, () => setLeftover([]));
-  useEffect(() => { void load(); }, []);
-  if (!state.list.length && !leftover?.length) return null;
+  const loaded = useLoad<BannerState[]>(removableBanners);
+  const leftover = loaded.value;
+  const [failed, setFailed] = useState<string | null>(null);
+  if (!state.list.length && !leftover?.length && !loaded.error) return null;
   return (
     <section>
       <h3>插件</h3>
@@ -142,17 +191,20 @@ function PluginSettings() {
         <tr key={p.locator}><th>{p.displayName ?? p.source ?? p.locator}</th>
           <td>{p.state === "active" ? "运行中" : p.state === "disabled" ? "已停用" : "加载失败"}{p.error ? `：${p.error}` : ""}</td></tr>
       ))}</tbody></table>}
+      <LoadError what="来源已移除的横幅" loaded={loaded} />
       {leftover && leftover.length > 0 && (
         <>
           <p class="muted small">以下横幅的来源插件已从配置中移除，不会再有人清除。确认不再需要后可以手动移除，服务端会记录这次操作。</p>
+          <ActionError text={failed} />
           {leftover.map((b) => (
             <div key={b.source + b.id} class="row" data-testid="leftover-banner">
               <span class="session-label">{b.title}<span class="src-tag">{b.source}</span></span>
               <button class="btn danger small-btn" data-testid="remove-banner" onClick={async () => {
                 const answer = await ask("移除横幅", `确定移除“${b.title}”？来源插件 ${b.source} 已不在配置中，移除后无法恢复。`, [{ label: "取消", value: "no" }, { label: "移除", value: "yes", danger: true }]);
                 if (answer !== "yes") return;
-                try { await removeBanner(b.source, b.id); toast("已移除横幅"); } catch (e) { toast((e as Error).message, "error"); }
-                void load();
+                setFailed(null);
+                try { await removeBanner(b.source, b.id); toast("已移除横幅"); } catch (e) { toast((e as Error).message, "error"); setFailed(`移除“${b.title}”失败：${(e as Error).message}`); }
+                loaded.retry();
               }}>移除</button>
             </div>
           ))}

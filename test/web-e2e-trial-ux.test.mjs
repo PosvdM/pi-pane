@@ -1,18 +1,63 @@
-// 试用中发现的界面问题（#47、#48）在 Chrome 中的验证。
+// 试用中发现的界面问题（#43、#47、#48）在 Chrome 中的验证。
 import test from "node:test";
 import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { until } from "./fixtures/helpers.mjs";
 import { byId, idle, newSession, setup } from "./fixtures/web-e2e.mjs";
+import { allowConflicts, rejectedPrompt } from "./fixtures/conflicts.mjs";
 
 const pluginDir = fileURLToPath(new URL("./fixtures/ui-plugin/", import.meta.url));
 const chatId = page => page.evaluate(() => document.querySelector('[data-testid="chat"]')?.getAttribute("data-session-id") ?? null);
+const composerText = page => page.evaluate(() => document.querySelector('[data-testid="composer"]')?.innerText ?? null);
+/** 输入框提交结束（aria-busy 移除）并且内容等于 text。 */
+const restored = (page, text) => until(async () => (await composerText(page)) === text && await page.evaluate(() => !document.querySelector('[data-testid="composer"]')?.hasAttribute("aria-busy")), 30_000);
 /** 等待期间出现项目信任询问时同意。 */
 const trustWhile = async (page, done) => until(async () => {
   if (await byId(page, "trust-yes").isVisible()) await byId(page, "trust-yes").click({ timeout: 3000 }).catch(() => {});
   return done();
 }, 30_000);
+async function typeMessage(page, text) {
+  await byId(page, "composer").fill(text);
+  await byId(page, "composer").press("Escape");
+}
+
+test("#43 普通错误提示约 8 秒后自动消失，悬停时暂停计时，浮在标题栏下方、不遮住标题栏", { timeout: 120_000 }, async t => {
+  const s = await setup(t, { fallback: { segments: [{ type: "text", text: "好的" }] } }); if (!s) return;
+  const { page, fixture } = s;
+  const conflicts = allowConflicts(page, [rejectedPrompt]);
+  await newSession(page, fixture);
+  await page.route("**/api/sessions/*/control", route => route.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify({ error: "rpcRejected", message: "测试用的拒绝" }) }));
+  const reject = async () => { await typeMessage(page, "会被拒绝的消息"); await byId(page, "composer").press("Enter"); await restored(page, "会被拒绝的消息"); };
+
+  await reject();
+  const toast = page.locator('[data-testid="toast"].error').filter({ hasText: "测试用的拒绝" });
+  await toast.waitFor(); const shown = Date.now();
+  // 提示浮在消息区之上，在标题栏下方，与标题栏不重叠（其余位置断言见 web-e2e-toasts）。
+  const head = await page.locator(".chat-head").boundingBox(); const box = await toast.boundingBox();
+  assert.ok(box.y >= head.y + head.height, `提示（y=${box.y}）应在标题栏（底边 ${head.y + head.height}）下方`);
+  await toast.waitFor({ state: "detached", timeout: 15_000 });
+  const elapsed = Date.now() - shown;
+  assert.ok(elapsed >= 6_000 && elapsed <= 12_000, `约 8 秒后消失，实际 ${elapsed} 毫秒`);
+
+  // 悬停期间不消失，移开后按剩余时间消失；手动关闭照常可用。
+  await reject();
+  await toast.waitFor(); await toast.hover();
+  await page.waitForTimeout(10_000);
+  assert.equal(await toast.count(), 1, "悬停期间不消失");
+  await page.mouse.move(5, 790);
+  await toast.waitFor({ state: "detached", timeout: 12_000 });
+  await reject();
+  await toast.locator('[aria-label="关闭"]').click();
+  assert.equal(await toast.count(), 0);
+
+  // 窗口变窄、标题栏换行时，提示仍在标题栏下方，不与它重叠。
+  await page.setViewportSize({ width: 900, height: 800 });
+  await reject(); await toast.waitFor();
+  const head2 = await page.locator(".chat-head").boundingBox(); const box2 = await toast.boundingBox();
+  assert.ok(box2.y >= head2.y + head2.height, "窗口变窄、标题栏换行后提示仍在标题栏下方");
+  await conflicts.verify();
+});
 
 test("#47 插件的根分组排在项目会话之前，会话很多时不用滚动；插件分组节点仍可折叠", { timeout: 120_000 }, async t => {
   const s = await setup(t, { fallback: { segments: [{ type: "text", text: "好的" }] } }, { serverOptions: () => ({ plugins: [pluginDir] }) }); if (!s) return;

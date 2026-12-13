@@ -256,6 +256,8 @@ test("R4 Chrome UI POST 失败后保留对话框，相同答案复用 requestId"
   try {
     await byId(page, "ui-option").filter({ hasText: /^绿$/ }).click();
     await byId(page, "toast").filter({ hasText: "回应未送达" }).waitFor();
+    // 提示列在遮罩之下，错误同时显示在对话框内。
+    await byId(page, "ui-dialog").locator('[data-testid="ui-error"]').filter({ hasText: "回应未送达" }).waitFor();
     assert.equal(await byId(page, "ui-option").count(), 3);
     assert.equal(await byId(page, "net-banner").count(), 0, "仅 HTTP 回答失败，WebSocket 保持连接");
     assert.deepEqual(await records(path.join(s.fixture.root, "ui.jsonl")), []);
@@ -285,6 +287,7 @@ test("R4 Chrome 信任回答失败后保留询问并复用 requestId", { timeout
     await byId(page, "composer").press("Enter");
     await byId(page, "trust-yes").click();
     await byId(page, "toast").filter({ hasText: "回答未送达" }).waitFor();
+    await byId(page, "trust-dialog").locator('[data-testid="trust-error"]').filter({ hasText: "回答未送达" }).waitFor();
     assert.equal(await byId(page, "trust-dialog").count(), 1);
     assert.equal((await records(fixture.env.FAKE_REQUEST_LOG)).filter(row => row.kind === "request").length, 0);
     await byId(page, "trust-yes").click();
