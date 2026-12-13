@@ -1,7 +1,7 @@
 // 当前打开的会话：取快照、订阅事件、发送控制命令、处理冲突与会话替换。
 import { api, ApiError, newId } from "./api.ts";
 import { apply, fromSnapshot, prependHistory, type Entry, type ModelState } from "./session-model.ts";
-import { deliverRestored } from "./restored.ts";
+import { deliverRestored, releaseHeld } from "./restored.ts";
 import { closePluginView } from "./plugin-session.ts";
 import { awaitSaved, claimSaved, recordDrafts } from "./saved-drafts.ts";
 import { Store } from "./store.ts";
@@ -21,6 +21,8 @@ export interface Current {
   heldBy?: string;
   stats?: PaneSessionStats;
   commands?: PaneCommand[];
+  /** 自动跟随打开失败、重试已到期：显示“重试”按钮。 */
+  retry?: boolean;
 }
 export const current = new Store<Current | null>(null);
 
@@ -38,15 +40,15 @@ let followUntil = 0;
 /** 跟随窗口所属的导航代次；离开该导航后窗口失效。 */
 let followNav = -1;
 const FOLLOW_WINDOW_MS = 15000;
-/**
- * 最近一次自动跟随：从导航代次 from 跟随替换事件打开 id，打开后的代次为 to。用户手动导航（open、openFile、detach）时清掉。
- * 冷启动发送的结果据此判断本页从发送到现在只经过这一次跟随（architecture.md“提交即清空”）。
- */
-let followed: { from: number; to: number; id: string } | null = null;
+/** 自动跟随打开新会话时，快照请求失败后重试的总时长。 */
+const FOLLOW_RETRY_MS = 30000;
 /** 控制请求遇到网络错误时，用同一 requestId 重试的最长时间。 */
 const NETWORK_RETRY_MS = 120000;
 
 const LAST_SESSION_KEY = "pi-pane.lastSession";
+
+// 关闭、刷新或离开页面时，本页还在等新会话输入框挂载的放回内容退回原会话的待放回记录（releaseHeld）。
+addEventListener("pagehide", () => { releaseHeld(localStorage); });
 
 function setModel(id: string, view: PaneSessionView, extra: Partial<Current> = {}): void {
   const previous = current.get();
@@ -79,12 +81,7 @@ function onEvent(id: string, record: Parameters<typeof apply>[1]): void {
   if (result !== "applied") return;
   const event = record.event as any;
   if (event.type === "pane_session_replaced") {
-    if (Date.now() < followUntil && followNav === nav) {
-      followUntil = 0; const from = nav;
-      void open(event.newRef.id);
-      followed = { from, to: nav, id: event.newRef.id };
-      return;
-    }
+    if (Date.now() < followUntil && followNav === nav) { followUntil = 0; void open(event.newRef.id, true); return; }
   }
   // 写者退出后不能再查询运行态；先重取快照，避免托管标志更新前发送统计或状态查询。
   if (event.type === "pane_status" && event.readonly === true && state.model.view.hosted) {
@@ -145,32 +142,45 @@ export function reload(): Promise<void> {
   return promise;
 }
 
-/** 打开已登记的会话（按会话 id）。 */
-export async function open(id: string): Promise<void> {
-  const mine = ++nav; followed = null;
+/**
+ * 打开已登记的会话（按会话 id）。follow：本页发起的操作换了会话后自动跟随（替换事件或控制响应），快照请求以非 404 失败时
+ * 退避重试，共 FOLLOW_RETRY_MS，期间本页导航到别处就停；到期后显示错误和“重试”按钮，本页等待该会话的放回内容退回原会话（releaseHeld）。
+ */
+export async function open(id: string, follow = false): Promise<void> {
+  const mine = ++nav;
+  releaseHeld(localStorage, id);
   closePluginView();
   current.set({ id, model: null, loading: true });
-  try {
-    const view = await api<PaneSessionView>(`/api/sessions/${encodeURIComponent(id)}/snapshot`);
-    if (nav !== mine) return;
-    setModel(id, view);
-    attach(id);
-    void refreshAuxiliary();
-  } catch (error) {
-    if (nav !== mine) return;
-    if (error instanceof ApiError && error.status === 404) {
-      // 服务端重启后会话登记丢失，需要从会话列表重新打开。
-      sessionStorage.removeItem(LAST_SESSION_KEY);
-      current.set(null);
+  const giveUp = Date.now() + FOLLOW_RETRY_MS;
+  for (let delay = 500; ; delay = Math.min(5000, delay * 2)) {
+    try {
+      const view = await api<PaneSessionView>(`/api/sessions/${encodeURIComponent(id)}/snapshot`);
+      if (nav !== mine) return;
+      setModel(id, view);
+      attach(id);
+      void refreshAuxiliary();
       return;
+    } catch (error) {
+      if (nav !== mine) return;
+      if (error instanceof ApiError && error.status === 404) {
+        // 服务端重启后会话登记丢失，需要从会话列表重新打开。
+        sessionStorage.removeItem(LAST_SESSION_KEY);
+        releaseHeld(localStorage);
+        current.set(null);
+        return;
+      }
+      const retrying = follow && Date.now() + delay < giveUp;
+      current.set({ id, model: null, loading: false, error: (error as Error).message, ...(follow && !retrying ? { retry: true } : {}) });
+      if (!retrying) { if (follow) releaseHeld(localStorage); return; }
+      await new Promise((r) => setTimeout(r, delay));
+      if (nav !== mine) return;
     }
-    current.set({ id, model: null, loading: false, error: (error as Error).message });
   }
 }
 
 /** 主界面卸载或打开插件节点时：导航代次加一，取消订阅并清空当前会话，在途的打开、重取和控制结果不再改动视图。 */
 export function detach(): void {
-  nav++; followed = null;
+  nav++; releaseHeld(localStorage);
   cancelReloadRetry(); reloadRetry = null;
   unsubscribe?.(); unsubscribe = null;
   current.set(null);
@@ -178,7 +188,7 @@ export function detach(): void {
 
 /** 从会话列表打开，或在项目目录下新建（sessionFile 省略）。 */
 export async function openFile(cwd: string, sessionFile?: string, fork = false): Promise<void> {
-  const mine = ++nav; followed = null;
+  const mine = ++nav; releaseHeld(localStorage);
   closePluginView();
   current.set({ id: "", model: null, loading: true });
   try {
@@ -245,12 +255,11 @@ async function refreshState(): Promise<void> {
 /** 当前导航代次；异步操作用它判断结果是否仍属于用户正在看的会话。 */
 export function navigation(): number { return nav; }
 
-/** 从导航代次 owner 到现在只经过一次自动跟随时，返回跟随到的会话 id；否则为 null。 */
-export function followedFrom(owner: number): string | null {
-  return followed && followed.from === owner && followed.to === nav ? followed.id : null;
-}
-
-export type ControlOutcome = { ok: true; result: PaneControlResult } | { ok: false; error: ApiError };
+/**
+ * 控制操作的结果。landed：冷启动发送失败，而服务端报告这次启动换了会话 id（错误体的 sessionId）时为新会话 id，
+ * 没有送达的内容属于它（architecture.md“提交即清空”）。
+ */
+export type ControlOutcome = { ok: true; result: PaneControlResult } | { ok: false; error: ApiError; landed?: string };
 
 /** 失败的控制操作是否可能已经在服务端执行：网络中断、响应无效、结果未知或服务端内部错误。 */
 export function outcomeUnknown(error: ApiError): boolean {
@@ -288,7 +297,7 @@ export async function control(command: PaneControlCommand, draft?: DraftNode[], 
       if (nav !== mine) return { ok: true, result };
       if (result.status === "accepted") {
         const next = result.snapshot.ref.id;
-        if (next !== id && current.get()?.id === id) { followUntil = 0; await open(next); }
+        if (next !== id && current.get()?.id === id) { followUntil = 0; await open(next, true); }
         else if (current.get()?.id === id && current.get()?.model) {
           const live = current.get()!.model!;
           // 响应中的快照可能落后于已收到的事件；只取更新的 revision 和托管状态。
@@ -306,8 +315,13 @@ export async function control(command: PaneControlCommand, draft?: DraftNode[], 
   } catch (error) {
     let failure = error instanceof ApiError ? error : new ApiError(0, "unknown", String(error));
     if (failure.code === "network" || failure.code === "invalidResponse") failure = new ApiError(0, "network", "网络中断，这次操作可能已经执行。请在连接恢复后查看会话，再决定是否重发");
-    // 冷启动换了会话 id、本页只因这次发送跟随到新会话时，错误仍属于用户正在看的会话，原样返回，由输入框提示并放回新会话。
-    if (nav !== mine && coldSend && followedFrom(mine)) return { ok: false, error: failure };
+    // 冷启动发送：服务端在错误中报告启动换成的会话时，结果属于那个会话，不再按导航判断。原会话已转为只读、没有存档，不重取它的快照。
+    // 本页发送后还没有导航（错误先于替换事件到达，或替换事件没有到）时，由响应触发跟随；之后到达的替换事件属于原会话，不再应用。
+    const landed = coldSend && typeof failure.body?.sessionId === "string" && failure.body.sessionId !== id ? failure.body.sessionId : undefined;
+    if (landed) {
+      if (nav === mine) { followUntil = 0; void open(landed, true); }
+      return { ok: false, error: failure, landed };
+    }
     // 已导航时保留原错误，供调用方判断这次操作是否可能已经执行。
     if (nav !== mine) return { ok: false, error: Object.assign(new ApiError(0, "navigated", "已切换到其他会话，原操作未完成，请回到原会话查看"), { cause: failure }) };
     if (failure.code === "epochChanged") { await reload(); }

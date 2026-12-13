@@ -168,7 +168,7 @@ export class PaneServer {
   private error(res: ServerResponse, error: any): void {
     if (res.writableEnded) return;
     if (res.headersSent) { res.destroy(); return; }
-    sendJson(res, Number.isInteger(error.status) ? error.status : 500, { error: error.code ?? "internalError", message: error.status ? error.message : "服务端处理失败" });
+    sendJson(res, Number.isInteger(error.status) ? error.status : 500, { error: error.code ?? "internalError", message: error.status ? error.message : "服务端处理失败", ...(error instanceof PaneError && error.sessionId ? { sessionId: error.sessionId } : {}) });
   }
   private assertAccepting(): void { assert(!this.stopping, "serverStopping", "服务端正在关闭", 503); }
   private async request(req: IncomingMessage, res: ServerResponse): Promise<void> {

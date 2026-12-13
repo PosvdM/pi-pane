@@ -1,6 +1,6 @@
 // 输入框草稿的保存、在途提交，以及停止、关闭或提交失败时取回的草稿（architecture.md“取回草稿的交付”）。
 // 取回的草稿一律放回所属会话的输入框，不经确认框：该会话的输入框在本标签页挂载时直接放回；
-// 未挂载时每批存成一条独立的待放回记录，输入框挂载时取走。
+// 未挂载时每批存成一条独立的待放回记录，输入框挂载时取走。冷启动换了会话 id 时，提交失败的内容在本页内存中等新会话的输入框（finishSubmit）。
 // localStorage 写入失败（如超出配额）时记录暂存在内存，只保留到页面关闭前，由输入框显示错误提示。
 // 纯逻辑，Storage 和 Web Locks 由调用方传入，可在 Node.js 中测试。
 import { isEmpty, normalize } from "./draft.ts";
@@ -231,6 +231,10 @@ export function deliverRestored(storage: Storage, sessionId: string, drafts: Res
 export function takePending(storage: Storage, sessionId: string): boolean {
   const composer = composers.get(sessionId);
   if (!composer) return false;
+  // 本页等这个输入框挂载的放回内容（见 finishSubmit）先交付，提示沿用结束提交时定的。
+  const mine = held.filter((entry) => entry.target === sessionId);
+  held = held.filter((entry) => entry.target !== sessionId);
+  for (const entry of mine) composer.deliver(entry.drafts, entry.message);
   const batches: { key: string; batch: Batch }[] = [];
   for (const key of keys(storage, batchPrefix(sessionId))) {
     const batch = parse(storage, key);
@@ -238,7 +242,7 @@ export function takePending(storage: Storage, sessionId: string): boolean {
       batches.push({ key, batch: { at: Number(batch.at) || 0, drafts: batch.drafts.map((d: any) => ({ nodes: normalize(d.nodes), uncertain: d.uncertain === true })) } });
     } else persist(storage, sessionId, key, null);
   }
-  if (!batches.length) return false;
+  if (!batches.length) return mine.length > 0;
   batches.sort((a, b) => b.batch.at - a.batch.at || (a.key < b.key ? 1 : -1));
   composer.deliver(batches.flatMap(({ batch }) => batch.drafts), "取回的消息已放回输入框");
   for (const { key } of batches) persist(storage, sessionId, key, null);
@@ -273,12 +277,31 @@ export function beginSubmit(storage: Storage, sessionId: string, nodes: DraftNod
 }
 
 /**
+ * 本页等新会话输入框挂载的放回内容：冷启动换了会话 id、页面正在打开新会话 target 时结束的提交（见 finishSubmit）。
+ * 只在本页内存中，不写按会话共用的待放回记录，其他标签页取不到；target 的输入框在本页挂载时由 takePending 取走。
+ * 本页不再打开 target（导航到别处、打开失败放弃、关闭或刷新）时由 releaseHeld 退回原会话 origin。
+ */
+let held: { origin: string; target: string; drafts: RestoredDraft[]; message: string | null }[] = [];
+
+/** 把本页等待中的放回内容退回原会话（按 deliverRestored，与没有换会话时的提交失败相同）；keep 为本页仍在打开的会话，等它的保留。 */
+export function releaseHeld(storage: Storage, keep?: string): void {
+  const released = held.filter((entry) => entry.target !== keep);
+  if (!released.length) return;
+  held = held.filter((entry) => entry.target === keep);
+  for (const entry of released) deliverRestored(storage, entry.origin, entry.drafts, entry.message);
+}
+
+/**
  * 结束在途提交。sent：已送达，丢弃记录；failed：确定没有执行，原样放回该会话；
  * unknown：结果无法确认，放回并标记归属不明。放回不覆盖输入框中的现有内容，之后才删除记录。
- * target：放回到的会话，默认为提交时的会话；冷启动换了会话 id、本页已跟随到新会话时为新会话。
+ * target：冷启动换了会话 id、本页正在看新会话时为新会话。它的输入框在本页挂载就直接放回，否则在本页内存中等它挂载（held）。
  */
 export function finishSubmit(storage: Storage, flight: Flight, end: "sent" | "failed" | "unknown", target = flight.sessionId): void {
-  if (end !== "sent") deliverRestored(storage, target, [{ nodes: flight.nodes, uncertain: end === "unknown" }], end === "unknown" ? "结果无法确认的消息已放回输入框" : null);
+  const drafts = [{ nodes: flight.nodes, uncertain: end === "unknown" }]; const message = end === "unknown" ? "结果无法确认的消息已放回输入框" : null;
+  if (end !== "sent" && target !== flight.sessionId && !isEmpty(flight.nodes)) {
+    const composer = composers.get(target);
+    if (composer) composer.deliver(drafts, message); else held.push({ origin: flight.sessionId, target, drafts, message });
+  } else if (end !== "sent") deliverRestored(storage, flight.sessionId, drafts, message);
   persist(storage, flight.sessionId, flight.key, null);
   live.get(flight.key)?.();
   live.delete(flight.key);

@@ -7,7 +7,7 @@ import { blobUrl } from "../lib/blobs.ts";
 import { displayQueued, imageIds, isEmpty, normalize, parseSlash, plainText } from "../lib/draft.ts";
 import { checkImages, uploadImage } from "../lib/images.ts";
 import { beginSubmit, clearNotice, finishSubmit } from "../lib/restored.ts";
-import { closeSession, control, current, editorText, followedFrom, navigation, outcomeUnknown, stopRun, type ControlOutcome } from "../lib/session.ts";
+import { closeSession, control, current, editorText, navigation, outcomeUnknown, stopRun, type ControlOutcome } from "../lib/session.ts";
 import type { ModelState } from "../lib/session-model.ts";
 import { useStore } from "../lib/store.ts";
 import { ask, overlay, toast } from "../lib/ui-state.ts";
@@ -301,9 +301,6 @@ export function Composer({ sessionId, model, commands }: { sessionId: string; mo
     // 操作归属：等待期间导航到其他会话后，不再弹确认框或重发到新会话。
     const owner = navigation();
     const stale = () => navigation() !== owner || !el.isConnected;
-    // 未托管的会话发送时冷启动 pi，可能换成新的会话 id：本页只因这次发送跟随到的新会话（见 submit）。
-    const cold = !view.hosted;
-    const moved = () => cold ? followedFrom(owner) : null;
     const nodes = readNodes(el);
     if (isEmpty(nodes)) return;
     setCompletion(null);
@@ -314,7 +311,7 @@ export function Composer({ sessionId, model, commands }: { sessionId: string; mo
     el.innerHTML = ""; el.setAttribute("aria-busy", "true"); refresh(false); drafts.flush();
     setBusy(true);
     let result: Awaited<ReturnType<typeof submit>> = { end: "unknown" };
-    try { result = await submit(nodes, command, stale, moved, flight.at, delivery, forced); }
+    try { result = await submit(nodes, command, stale, flight.at, delivery, forced); }
     finally { finishSubmit(localStorage, flight, result.end, result.target); el.removeAttribute("aria-busy"); setBusy(false); }
     if (!result.conflict) return;
     // 用户看到的状态已过期：草稿已放回输入框，按最新状态请用户重新确认，不自动重发。
@@ -330,9 +327,9 @@ export function Composer({ sessionId, model, commands }: { sessionId: string; mo
 
   /**
    * 执行一次提交，返回结果：sent、failed（确定没有执行）或 unknown；conflict 表示需要用户重新确认送达方式；
-   * target 为放回内容的会话，省略时放回提交时的会话。
+   * target 为放回内容的会话（见 finishSubmit），省略时为提交时的会话。
    */
-  async function submit(nodes: DraftNode[], command: { name: string; args: string } | null, stale: () => boolean, moved: () => string | null, since: number, delivery?: "steer" | "follow_up", forced?: "prompt" | "steer" | "follow_up"): Promise<{ end: "sent" | "failed" | "unknown"; conflict?: boolean; target?: string }> {
+  async function submit(nodes: DraftNode[], command: { name: string; args: string } | null, stale: () => boolean, since: number, delivery?: "steer" | "follow_up", forced?: "prompt" | "steer" | "follow_up"): Promise<{ end: "sent" | "failed" | "unknown"; conflict?: boolean; target?: string }> {
     let viaPrompt = false;
     if (command) {
       const outcome = await slash(command.name, command.args);
@@ -352,14 +349,17 @@ export function Composer({ sessionId, model, commands }: { sessionId: string; mo
       return { end: "sent" };
     }
     const end = outcomeUnknown(outcome.error) ? "unknown" as const : "failed" as const;
-    // 冷启动换了会话 id、本页只因这次发送跟随到新会话时，用户仍在看这次发送的结果：照常提示，放回新会话的输入框（architecture.md“提交即清空”）。
-    const target = moved() ?? undefined;
-    if (stale() && !target) return { end };
-    if (outcome.error.code === "unsupportedCommand") { toast(outcome.error.message, "warning"); return { end, target }; }
-    if (outcome.error.code !== "revisionChanged") { toast(outcome.error.message, "error"); return { end, target }; }
-    if (viaPrompt) { toast("会话状态已变化，请确认后重新执行命令", "warning"); return { end, target }; }
-    // 原输入框已卸载，不再询问送达方式，只放回。
-    if (target) return { end, target };
+    // 冷启动换了会话 id（服务端在错误中报告）：本页正在看新会话（已跟随或正在打开）时照常提示，内容放回新会话的输入框；
+    // 否则不提示，内容照原样交给提交时的会话（architecture.md“提交即清空”）。这类错误都发生在启动之后，没有需要重新确认的冲突。
+    if (outcome.landed) {
+      if (current.get()?.id !== outcome.landed) return { end };
+      toast(outcome.error.message, "error");
+      return { end, target: outcome.landed };
+    }
+    if (stale()) return { end };
+    if (outcome.error.code === "unsupportedCommand") { toast(outcome.error.message, "warning"); return { end }; }
+    if (outcome.error.code !== "revisionChanged") { toast(outcome.error.message, "error"); return { end }; }
+    if (viaPrompt) { toast("会话状态已变化，请确认后重新执行命令", "warning"); return { end }; }
     return { end, conflict: true };
   }
 

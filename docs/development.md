@@ -130,7 +130,7 @@ node --test --test-concurrency=1 test/web-*.test.mjs test/ui-extension.test.mjs 
 | `POST /api/sessions/open` | `{requestId,cwd,sessionFile?,fork?}`；只读打开，省略文件时预分配路径；并发同路径复用已登记记录，服务关闭时返回 503 serverStopping |
 | `GET /api/sessions/:id/snapshot` | `PaneSessionView`；附带 `cwd`、`sessionFile`、标题栏的 `title`、`hosted`、最近的 pane `state`、实际项目信任状态和 hold 原因；打开会话也使用该视图 |
 | `GET /api/sessions/:id/history?before=<id>&limit=50` | 按父链读取更早的聊天分支条目 |
-| `POST /api/sessions/:id/control` | `{requestId,expectedEpoch,expectedRevision,command,draft?}`；普通控制串行、停止优先和幂等 |
+| `POST /api/sessions/:id/control` | `{requestId,expectedEpoch,expectedRevision,command,draft?}`；普通控制串行、停止优先和幂等；冷启动换了会话 id 后的错误体带 `sessionId`（architecture.md“通道”） |
 | `POST /api/sessions/:id/query` | `{type:PaneQueryType}`，`type` 为 `state`、`models`、`commands`、`stats` 或 `forkPoints`；响应为 `PaneQueryResults[type]`，不含 RPC 信封；pi 拒绝时返回 409 `rpcRejected` |
 | `GET /api/sessions/:id/drafts`、`POST /api/sessions/:id/drafts/:recordId/claim` | 服务端保存的清出草稿 `PaneSavedDraftsList`；`{requestId}` 领取一条记录，原子地删除并返回 `PaneClaimResult`，见 [architecture.md 的“服务端暂存的清出草稿”](architecture.md#服务端暂存的清出草稿) |
 | `POST /api/sessions/:id/ui` | `PaneUiAnswerRequest`：`{requestId,expectedEpoch,id,answer?}`；`answer` 为 `{value}` 或 `{confirmed}`，省略表示取消；种类或选项不匹配时返回 400 `invalidUiAnswer` |
@@ -234,7 +234,7 @@ CLI 的静态目录默认是相对 server dist 的 `../../web/dist`，可用配�
 | 草稿初始化与信任快照 | `test/web-e2e-regressions-2.test.mjs`：连续五次新建后立即 fill 和 Enter，核对首次提交目标、provider 次数和磁盘消息；重连的旧空信任快照晚于新项目 `.pi/settings.json` 触发的实时询问，补取快照后保留信任框，回答后真实 pi 完成启动 |
 | 插件分组排在项目会话之前（#47） | `test/web-e2e-trial-ux.test.mjs`：40 个会话使侧栏需要滚动时，插件根分组仍排在项目分组之前、在侧栏可见范围内，分组节点可以折叠和展开 |
 | 首条文本标题（#48） | `test/web-e2e-trial-ux.test.mjs`：多行、超过 40 个字符的第一条消息，标题栏和侧栏都显示第一行的前 40 个字符加“…”；超过一页（80 条）的无名会话，标题栏和侧栏都是真正的首条消息，加载更早的消息后不变；带名称的存档打开后标题栏显示名称。服务端与纯逻辑的用例见 M3 服务端自动化验收的“主会话名称” |
-| 冷启动的第一条消息被拒绝（#42） | `test/web-e2e-cold-reject.test.mjs`：不加载测试 provider，新会话冷启动后第一条消息被 pi 拒绝（只有文字）或被服务端拒绝（带图片，模型不支持图片），页面跟随到新会话，原文字和图片放回输入框，拒绝提示只出现一次，原会话不残留待放回或在途记录；拒绝响应到达前切到别的会话或刷新页面时保持原有行为，别的会话不放回、不提示，没有页面错误。`test/restored-drafts.test.mjs`：`finishSubmit` 指定放回的会话 |
+| 冷启动的第一条消息被拒绝（#42） | `test/web-e2e-cold-reject.test.mjs`：不加载测试 provider，新会话冷启动后第一条消息被 pi 拒绝（只有文字）或被服务端拒绝（带图片，模型不支持图片），页面跟随到新会话，原文字和同一 `assetId` 的图片放回输入框，拒绝提示只出现一次，不残留待放回或在途记录；服务端推送的替换事件被扣住、拒绝响应先到时由响应跟随并放回，放行后不再导航；跟随打开时第一次快照请求 503，自动重试后放回；新会话快照扣住时切到别的会话或刷新，内容写入原会话的待放回记录，回到原会话时放回；另一标签页先打开新会话时内容只进发送页；已有存档被拒绝前另一标签页 `/clone`、未启动的存档中扩展命令切会话后停止，都不把内容交给切到的会话，照原有行为交给原会话；拒绝响应到达前切到别的会话时不放回、不提示，内容交给原会话；刷新时回到跟随到的同一个新会话、输入框为空、原会话的在途记录保留。`test/cold-start-session-id.test.mjs`：冷启动换了 id 时错误体带新会话的 `sessionId`、同一 `requestId` 重取相同，存档冷启动和已托管时不带。`test/restored-drafts.test.mjs`：`finishSubmit` 指定新会话时只留在本页、挂载时取走，`releaseHeld` 退回原会话 |
 
 `test/web-api.test.mjs`、`test/web-protocol.test.mjs` 验证 pane 类型转换、查询、控制结果、导出鉴权和 UI 回答生命周期。`web-protocol` 还验证未托管终端命令被服务端拒绝且无运行记录和模型请求、已托管的同名 `debug` 扩展命令立即执行、隔离 agent 目录下 `prompts/*.md` 模板在运行中按两种 `delivery` 展开排队、缺少送达字段时由 pi 拒绝，以及字段校验与幂等内容冲突；`test/web-state-sync.test.mjs` 验证状态缓存提交、事件合并及代次隔离。这些接口测试不能替代对应的浏览器交互测试。
 
