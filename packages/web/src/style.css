@@ -353,7 +353,10 @@ body.resizing { cursor: col-resize; user-select: none; }
 .step .md { font-size: 13px; color: var(--muted); }
 .panel-body:has(> .timeline-wrap) { display: flex; flex-direction: column; overflow: hidden; padding: 0; }
 .timeline-wrap { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.timeline { flex: 1; min-height: 0; overflow-y: auto; overflow-anchor: none; padding: 6px 12px 10px; }
+/* 条目不满一屏时贴底显示：加载更早的条目后，原来看到的条目能留在原处（TimelinePanel.tsx 的滚动恢复）。 */
+.timeline { flex: 1; min-height: 0; overflow-y: auto; overflow-anchor: none; padding: 6px 12px 10px; display: flex; flex-direction: column; }
+.timeline > * { flex: none; }
+.timeline > :first-child { margin-top: auto; }
 .side-panel .timeline { max-height: 30vh; }
 .timeline-more { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 4px 0 8px; }
 .tl-item { padding: 6px 4px; border-bottom: 1px solid var(--line); transition: background .3s; }
