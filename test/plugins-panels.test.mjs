@@ -4,7 +4,8 @@ import { fileURLToPath } from "node:url";
 import { piFixture } from "./fixtures/helpers.mjs";
 import { startServer, request } from "./fixtures/client.mjs";
 import { checkPanelContent, panelPage } from "../packages/server/dist/plugins/panels.js";
-import { fromLatest, newCount, prependPage, readOlder, reread, TimelineController, TIMELINE_PAGE_LIMIT } from "../packages/web/src/lib/timeline.ts";
+import { fromLatest, newItems, prependPage, readOlder, reread, TIMELINE_PAGE_LIMIT } from "../packages/web/src/lib/timeline.ts";
+import { PanelLoader, rowOffers } from "../packages/web/src/lib/panel-loader.ts";
 
 const item = (n, extra = {}) => ({ id: "e" + n, seq: n, badge: "发言", author: "甲", markdown: "第 " + n + " 条", time: "2026-01-01T00:00:00.000Z", ...extra });
 const timeline = (items, more = false, extra = {}) => ({ type: "timeline", items, hasMoreBefore: more, ...(more ? { beforeCursor: "c" + (items[0]?.seq ?? 0) } : {}), ...extra });
@@ -30,6 +31,9 @@ test("timeline 内容校验：字段、id 唯一、beforeCursor、条数上限",
   rejects({ type: "timeline", items: [], hasMoreBefore: true, beforeCursor: "" }, /beforeCursor/);
   rejects({ type: "timeline", items: [], hasMoreBefore: true, beforeCursor: "x".repeat(1025) }, /beforeCursor/);
   checkPanelContent({ type: "timeline", items: [], hasMoreBefore: true, beforeCursor: "x".repeat(1024) });
+  // 第二轮 P1：游标要经查询参数原样传回，未配对的代理项会被换成 U+FFFD，按无效处理；完整的补充字符合法。
+  for (const cursor of ["a\uD800", "\uDC00b", "\u{1F600}".slice(0, 1)]) rejects({ type: "timeline", items: [], hasMoreBefore: true, beforeCursor: cursor }, /beforeCursor/);
+  checkPanelContent({ type: "timeline", items: [], hasMoreBefore: true, beforeCursor: "游标\u{1F600}" });
   for (const bad of [{ id: "" }, { seq: "1" }, { seq: Number.NaN }, { seq: Infinity }, { badge: undefined }, { author: 1 }, { markdown: null }, { time: undefined }, { note: 1 }])
     rejects(timeline([item(1, bad)]), /条目字段无效/);
   // seq 按协议是 number：分数也合法。
@@ -82,18 +86,20 @@ test("分页参数：before 与 limit 的取值", () => {
 });
 
 /**
- * 内存里的讨论板插件：条目旧在前；latest() 是不带 page 的最新 size 条，fetch(page) 按游标取更早的条目。
- * 游标是“该 id 之前”，条目被删除后游标失效。calls 记下每次带 page 的请求；hold 为 true 时请求挂起，release() 放行。
+ * 内存里的讨论板插件：条目旧在前；fetch() 不带 page 时返回最新 size 条，带 page 时按游标取更早的条目（即 PanelLoader 的 FetchContent）。
+ * 游标是“该 id 之前”，条目被删除后游标失效。calls 记下每次请求（不带 page 的记 null）；
+ * hold 为 true 时请求挂起（为 "pages" 时只挂起带 page 的请求），release() 放行；failPages 为 true 时带 page 的请求失败，failLatest 为 true 时不带 page 的请求失败。
  */
 function board(n, size = 2) {
   const b = {
-    items: Array.from({ length: n }, (_, i) => item(i + 1)), size, calls: [], fail: false, hold: false, waiting: [],
+    items: Array.from({ length: n }, (_, i) => item(i + 1)), size, calls: [], failPages: false, failLatest: false, hold: false, waiting: [],
     slice(pool, count) { const items = pool.slice(Math.max(0, pool.length - count)); const more = pool.length > items.length; return { type: "timeline", items: structuredClone(items), hasMoreBefore: more, ...(more ? { beforeCursor: "<" + items[0].id } : {}) }; },
     latest() { return b.slice(b.items, b.size); },
     async fetch(page) {
-      b.calls.push(page);
-      if (b.hold) await new Promise((resolve) => b.waiting.push(resolve));
-      if (b.fail) throw new Error("讨论板服务不可用");
+      b.calls.push(page ?? null);
+      if (b.hold === true || (b.hold === "pages" && page)) await new Promise((resolve) => b.waiting.push(resolve));
+      if (!page) { if (b.failLatest) throw new Error("讨论板服务不可用"); return b.latest(); }
+      if (b.failPages) throw new Error("讨论板服务不可用");
       const at = b.items.findIndex((x) => "<" + x.id === page.before);
       if (at < 0) throw new Error("游标无效");
       return b.slice(b.items.slice(0, at), page.limit);
@@ -102,14 +108,31 @@ function board(n, size = 2) {
   };
   return b;
 }
+const range = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
+let laneId = 0;
+/** 新建控制器并完成首次刷新；每个控制器默认用自己的 lane。 */
+async function loaded(b, lane = "lane-" + ++laneId) {
+  const loader = new PanelLoader(lane, b.fetch);
+  const changes = [];
+  loader.subscribe((view, added) => changes.push({ view, added }));
+  loader.refresh();
+  await until(() => !loader.view.running);
+  return { loader, changes };
+}
+/** 加载更多直到显示 count 条。 */
+async function expand(loader, count) {
+  while (loader.view.timeline.items.length < count) { loader.loadOlder(); await until(() => !loader.view.running); }
+}
+const shown = (loader) => seqs(loader.view.timeline);
 
 test("timeline 首页：不带游标的 hasMoreBefore 只提示，不能加载；hasMoreBefore 为 false 时忽略游标", async () => {
   const legacy = fromLatest({ type: "timeline", items: [item(4), item(5)], hasMoreBefore: true });
   assert.equal(legacy.before, null); assert.equal(legacy.unpaged, true);
   const calls = [];
-  const controller = new TimelineController({ type: "timeline", items: [item(4), item(5)], hasMoreBefore: true }, async (page) => { calls.push(page); return timeline([]); }, () => {});
-  controller.loadOlder(); await tick();
-  assert.equal(calls.length, 0, "没有游标时不发分页请求");
+  const loader = new PanelLoader("legacy", async (page) => { calls.push(page ?? null); return { type: "timeline", items: [item(4), item(5)], hasMoreBefore: true }; });
+  loader.refresh(); await until(() => !loader.view.running);
+  loader.loadOlder(); await tick();
+  assert.deepEqual(calls, [null], "没有游标时不发分页请求");
   const extra = fromLatest({ type: "timeline", items: [item(1)], hasMoreBefore: false, beforeCursor: "多余" });
   assert.equal(extra.before, null); assert.equal(extra.unpaged, false);
 });
@@ -118,7 +141,7 @@ test("timeline 加载更多：按游标取更早的一页，同 id 保留较新�
   const b = board(7);
   let state = fromLatest(b.latest());
   assert.deepEqual(seqs(state), [6, 7]); assert.equal(state.before, "<e6"); assert.equal(state.extended, false);
-  ({ state } = await readOlder(state, b.fetch, 3));
+  state = await readOlder(state, (page) => b.fetch(page), 3);
   assert.deepEqual(b.calls.at(-1), { before: "<e6", limit: 3 });
   assert.deepEqual(seqs(state), [3, 4, 5, 6, 7]); assert.equal(state.before, "<e3"); assert.equal(state.extended, true);
   // 与已加载的条目重叠时只放入新条目，保留已有的那份。
@@ -128,10 +151,15 @@ test("timeline 加载更多：按游标取更早的一页，同 id 保留较新�
   const ignored = prependPage(state, b.latest());
   assert.deepEqual(seqs(ignored), [3, 4, 5, 6, 7]); assert.equal(ignored.before, null);
   assert.equal(prependPage(state, timeline([], true)).before, null);
-  // 失败：状态不变，返回错误。
-  b.fail = true;
-  const failed = await readOlder(state, b.fetch);
-  assert.equal(failed.state, state); assert.equal(failed.error, "讨论板服务不可用");
+  // 失败时抛错；控制器保留已显示的条目，提示错误，之后可以重试。
+  const { loader } = await loaded(board(7));
+  loader.loadOlder(); await until(() => !loader.view.running);
+  assert.deepEqual(shown(loader), [1, 2, 3, 4, 5, 6, 7]);
+  const f = board(7); const failing = (await loaded(f)).loader;
+  f.failPages = true; failing.loadOlder(); await until(() => !failing.view.running);
+  assert.deepEqual(failing.view.error, { kind: "older", message: "讨论板服务不可用" }); assert.deepEqual(shown(failing), [6, 7]);
+  f.failPages = false; failing.loadOlder(); await until(() => !failing.view.running);
+  assert.equal(failing.view.error, null); assert.deepEqual(shown(failing), [1, 2, 3, 4, 5, 6, 7]);
 });
 
 test("timeline 刷新：同一分页边界变化后用新的游标", async () => {
@@ -142,89 +170,180 @@ test("timeline 刷新：同一分页边界变化后用新的游标", async () =>
   assert.deepEqual(seqs(state), [4, 5]); assert.equal(state.before, "Y");
   // 向上加载过：重读时用最新一段的新游标，旧游标不再使用。
   const b = board(5);
-  let loaded = (await readOlder(fromLatest(b.latest()), b.fetch)).state;
-  assert.deepEqual(seqs(loaded), [1, 2, 3, 4, 5]); assert.equal(loaded.before, null);
+  let loadedState = await readOlder(fromLatest(b.latest()), (page) => b.fetch(page));
+  assert.deepEqual(seqs(loadedState), [1, 2, 3, 4, 5]); assert.equal(loadedState.before, null);
   b.items.unshift(item(0)); b.calls.length = 0;
-  loaded = (await reread(loaded, b.latest(), b.fetch)).state;
+  loadedState = (await reread(loadedState, b.latest(), (page) => b.fetch(page))).state;
   assert.deepEqual(b.calls, [{ before: "<e4", limit: 3 }]);
-  assert.deepEqual(seqs(loaded), [1, 2, 3, 4, 5]); assert.equal(loaded.before, "<e1", "补录后可以继续加载");
+  assert.deepEqual(seqs(loadedState), [1, 2, 3, 4, 5]); assert.equal(loadedState.before, "<e1", "补录后可以继续加载");
 });
 
-test("timeline 刷新：重读已加载的范围，历史条目的修改、删除和重排都以插件当前的内容为准", async () => {
+test("timeline 刷新：只按条数重读，历史条目的修改、删除、重排和时间更正都不改变显示的范围", async () => {
   const b = board(9);
-  let state = (await readOlder(fromLatest(b.latest()), b.fetch, 5)).state;
+  const fetchPage = (page) => b.fetch(page);
+  let state = await readOlder(fromLatest(b.latest()), fetchPage, 5);
   assert.deepEqual(seqs(state), [3, 4, 5, 6, 7, 8, 9]);
-  // 修改和删除已加载的历史条目（删的正是最早的 e3），最新一段不变。
+  // 修改和删除已加载的历史条目（删的正是最早的 e3），最新一段不变：读回原来的条数，多出一条更早的 e2，它不算新条目。
   b.items[3].note = "已被合并"; b.items.splice(2, 1); b.calls.length = 0;
-  state = (await reread(state, b.latest(), b.fetch)).state;
-  assert.deepEqual(seqs(state), [1, 2, 4, 5, 6, 7, 8, 9]);
-  assert.equal(state.items[2].note, "已被合并");
-  assert.deepEqual(b.calls.map((c) => c.limit), [5, 50], "读到原来的条数后没见到原来最早的 e3，最多再读一页");
-  // 同一 id 换了位置：只保留一份。
+  let result = await reread(state, b.latest(), fetchPage);
+  assert.deepEqual(seqs(result.state), [2, 4, 5, 6, 7, 8, 9]);
+  assert.equal(result.state.items[1].note, "已被合并");
+  assert.deepEqual(b.calls.map((c) => c.limit), [5]);
+  assert.deepEqual(result.added, { count: 0, exact: true });
+  // 同一 id 换了位置：只保留一份，范围不变。
   const swapped = await reread({ items: [item(3), item(4), item(5)], before: "c3", unpaged: false, extended: true },
-    timeline([item(4), item(3), item(5)], true), async () => assert.fail("已经读到原来最早的条目"));
+    timeline([item(4), item(3), item(5)], true), async () => assert.fail("条数已够"));
   assert.deepEqual(seqs(swapped.state), [4, 3, 5]);
-  const moved = await reread({ items: [item(2), item(3), item(4), item(5)], before: "c2", unpaged: false, extended: true },
-    timeline([item(3), item(5)], true), async () => timeline([item(2), item(5), item(4)], false));
-  assert.deepEqual(seqs(moved.state), [2, 4, 3, 5]);
-  // 新来的条目多于一页：仍读回原来最早的条目，不丢已加载的历史。
-  const big = board(20, 5);
-  state = (await readOlder(fromLatest(big.latest()), big.fetch, 10)).state;
-  assert.deepEqual(seqs(state), [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]);
-  for (let n = 21; n <= 28; n++) big.items.push(item(n));
-  big.calls.length = 0;
-  state = (await reread(state, big.latest(), big.fetch)).state;
-  assert.deepEqual(seqs(state), Array.from({ length: 28 }, (_, i) => i + 1));
-  assert.deepEqual(big.calls.map((c) => c.limit), [15, 45]);
+  // 第二轮 P1：原来最早的条目被更正时间、排到了最新一段里。仍读回原来的 12 条，不缩回首页。
+  const c = board(12); const cf = (page) => c.fetch(page);
+  state = await readOlder(fromLatest(c.latest()), cf, 10);
+  assert.deepEqual(seqs(state), range(1, 12));
+  c.items.push(c.items.shift());
+  result = await reread(state, c.latest(), cf);
+  assert.deepEqual(seqs(result.state), [...range(2, 12), 1]);
+  assert.equal(result.state.extended, true);
+  assert.deepEqual(result.added, { count: 0, exact: true });
 });
 
-test("timeline 刷新：重读有条数上限，中途失败时保留已读到的部分并可继续", async () => {
-  // 插件一直说还有更早的条目，且每页都是新的：最多读到原来的条数加一页。
+test("timeline 刷新：新条目多于首页时全部读回并如实计数，超过 50 条时截到原条数加 50 并按下限计数", async () => {
+  // 第二轮 P1：停在历史处，首页 5 条，一次追加 10 条。
+  const b = board(20, 5); const fetchPage = (page) => b.fetch(page);
+  let state = await readOlder(fromLatest(b.latest()), fetchPage, 10);
+  assert.deepEqual(seqs(state), range(6, 20));
+  for (let n = 21; n <= 30; n++) b.items.push(item(n));
+  let result = await reread(state, b.latest(), fetchPage);
+  assert.deepEqual(seqs(result.state), range(6, 30), "原来的 15 条都还在");
+  assert.deepEqual(result.added, { count: 10, exact: true });
+  // 没有向上加载过：显示最新一段；里面没有原来的条目时只知道下限。
+  const flat = fromLatest(timeline([item(19), item(20)], true));
+  assert.deepEqual(newItems(flat, fromLatest(timeline([item(29), item(30)], true))), { count: 2, exact: false });
+  assert.deepEqual(newItems(flat, fromLatest(timeline([item(20), item(21)], true))), { count: 1, exact: true });
+  // 一次追加 60 条：只多读 50 条，原来较早的 10 条退出显示；读回的结果里仍有原来的条目，计数准确。
+  for (let n = 31; n <= 90; n++) b.items.push(item(n));
+  state = result.state; b.calls.length = 0;
+  result = await reread(state, b.latest(), fetchPage);
+  assert.equal(result.state.items.length, state.items.length + TIMELINE_PAGE_LIMIT);
+  assert.deepEqual(seqs(result.state), range(16, 90));
+  assert.deepEqual(result.added, { count: 60, exact: true });
+  // 一次追加的条目多到读回的范围里没有任何原来的条目：计数是下限。
+  for (let n = 91; n <= 400; n++) b.items.push(item(n));
+  state = result.state;
+  result = await reread(state, b.latest(), fetchPage);
+  assert.equal(result.state.items.length, state.items.length + TIMELINE_PAGE_LIMIT);
+  assert.deepEqual(result.added, { count: state.items.length + TIMELINE_PAGE_LIMIT, exact: false });
+  // 插件一直说还有更早的条目，且每页都是新的：最多读到原来的条数加 50。
   let counter = 0;
-  const endless = async (page) => { const items = Array.from({ length: page.limit }, () => item(--counter + 1000)); return timeline(items, true); };
+  const endless = async (page) => timeline(Array.from({ length: page.limit }, () => item(--counter + 1000)), true);
   const prev = { items: [item(1), item(2), item(3)], before: "c1", unpaged: false, extended: true };
   const capped = await reread(prev, timeline([item(9)], true), endless);
   assert.equal(capped.state.items.length, prev.items.length + TIMELINE_PAGE_LIMIT);
-  // 中途失败：显示已读到的部分和错误，游标停在失败的那一页。
-  const b = board(9);
-  let state = (await readOlder(fromLatest(b.latest()), b.fetch, 5)).state;
-  b.items.push(item(10)); b.fail = true;
-  const partial = await reread(state, b.latest(), b.fetch);
-  assert.deepEqual(seqs(partial.state), [9, 10]); assert.equal(partial.error, "讨论板服务不可用"); assert.equal(partial.state.before, "<e9");
-  b.fail = false;
-  state = (await readOlder(partial.state, b.fetch)).state;
-  assert.deepEqual(seqs(state), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
-  assert.equal(newCount(prev, timeline([item(3), item(4)])), 1);
 });
 
-test("timeline 串行执行：加载中只发一个请求，期间的最新一段合并成一次、等当前任务结束后再刷新", async () => {
+test("PanelLoader 串行执行：所有请求一次一个，加载中的多次通知合并成一次刷新，等当前任务结束后再取最新一段", async () => {
   const b = board(60, 3);
-  const views = [];
-  const controller = new TimelineController(b.latest(), b.fetch, (view, added) => views.push({ view, added }));
-  b.hold = true;
-  controller.loadOlder(); controller.loadOlder();
+  const { loader, changes } = await loaded(b);
+  assert.deepEqual(b.calls, [null]); assert.deepEqual(shown(loader), [58, 59, 60]);
+  b.hold = true; b.calls.length = 0;
+  loader.loadOlder(); loader.loadOlder();
   await tick();
-  assert.equal(b.calls.length, 1, "加载中再点不发第二个请求");
-  assert.equal(controller.view.busy, true);
-  // 加载中来了两次最新一段：先不应用。
-  for (let n = 61; n <= 62; n++) { b.items.push(item(n)); controller.setLatest(b.latest()); }
-  await tick();
-  assert.deepEqual(seqs(controller.view.state), [58, 59, 60]);
-  // 加载结果先应用，然后只按最后一次最新一段刷新一次，重读到原来最早的条目。
+  assert.deepEqual(b.calls, [{ before: "<e58", limit: 50 }], "加载中再点不发第二个请求");
+  assert.equal(loader.view.busy, true);
+  // 第二轮 P1：加载中来了两次通知：不发首页请求。
+  for (let n = 61; n <= 62; n++) { b.items.push(item(n)); loader.refresh(); await tick(); }
+  assert.equal(b.calls.length, 1, "分页请求在途时不发首页请求");
+  // 放行后：先应用加载结果，然后只取一次最新一段并重读。
   b.hold = false; b.release();
-  await until(() => !controller.view.busy && controller.view.state.items.at(-1).seq === 62);
-  const range = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
-  const states = views.filter((v) => !v.view.busy).map((v) => seqs(v.view.state));
-  assert.deepEqual(states, [range(8, 60), range(8, 62)], "先应用加载结果，两次最新一段合并成一次刷新");
-  assert.equal(views.at(-1).added, 2);
-  assert.deepEqual(b.calls, [{ before: "<e58", limit: 50 }, { before: "<e60", limit: 52 }]);
-  // 加载失败只影响这一次的提示；之后成功的刷新清除错误。
-  b.fail = true; controller.loadOlder(); await until(() => controller.view.error);
-  assert.equal(controller.view.error, "讨论板服务不可用"); assert.equal(controller.view.busy, false);
-  b.fail = false; b.items.push(item(63)); controller.setLatest(b.latest());
-  await until(() => controller.view.state.items.at(-1).seq === 63);
-  assert.equal(controller.view.error, null);
-  controller.dispose();
+  await until(() => !loader.view.running);
+  assert.deepEqual(b.calls, [{ before: "<e58", limit: 50 }, null, { before: "<e60", limit: 52 }]);
+  const states = changes.map((c) => c.view.timeline).filter((s, i, list) => s && s !== list[i - 1]).map(seqs);
+  assert.deepEqual(states.slice(-2), [range(8, 60), range(8, 62)], "先应用加载结果，两次通知合并成一次刷新");
+  assert.deepEqual(changes.findLast((c) => c.added).added, { count: 2, exact: true });
+  // 首页请求在途时的通知同样合并：结束后再取一次。
+  b.hold = true; b.calls.length = 0;
+  loader.refresh(); await tick(); loader.refresh(); loader.refresh(); await tick();
+  assert.deepEqual(b.calls, [null]);
+  b.hold = false; b.release();
+  await until(() => !loader.view.running);
+  assert.equal(b.calls.filter((c) => c === null).length, 2);
+  loader.dispose();
+});
+
+test("PanelLoader 刷新失败：保留刷新前的显示和展开范围，排队的刷新仍以它为准，重试成功后读回全部", async () => {
+  // 第二轮 P2：重读第一页失败，期间又来了更新。
+  const b = board(12, 2);
+  const { loader } = await loaded(b);
+  await expand(loader, 12);
+  assert.deepEqual(shown(loader), range(1, 12));
+  b.hold = "pages"; b.failPages = true; b.calls.length = 0;
+  b.items.push(item(13)); loader.refresh();
+  await until(() => b.calls.length === 2);
+  b.items.push(item(14)); loader.refresh();
+  b.hold = false; b.release();
+  await until(() => !loader.view.running);
+  assert.deepEqual(shown(loader), range(1, 12), "失败时不应用部分结果");
+  assert.equal(loader.view.timeline.extended, true);
+  assert.deepEqual(loader.view.error, { kind: "refresh", message: "讨论板服务不可用" });
+  assert.deepEqual(b.calls.map((c) => c?.limit ?? null), [null, 11, null, 12], "排队的刷新仍按刷新前的 12 条重读");
+  // 刷新失败期间不能加载更多。
+  loader.loadOlder(); await tick(); assert.equal(loader.view.running, false);
+  // 恢复后重试：读回原来的 12 条和 2 条新条目，清除错误。
+  b.failPages = false; loader.refresh();
+  await until(() => !loader.view.running);
+  assert.deepEqual(shown(loader), range(1, 14)); assert.equal(loader.view.error, null);
+  // 首页请求失败也一样保留。
+  b.failLatest = true; loader.refresh(); await until(() => !loader.view.running);
+  assert.deepEqual(shown(loader), range(1, 14)); assert.equal(loader.view.error.kind, "refresh");
+  loader.dispose();
+});
+
+test("PanelLoader 失效：重读多批时失效后不再发请求，迟到的结果丢弃；同一 lane 的新实例等旧实例在途的请求结束后才发请求", async () => {
+  // 第二轮 P2：重读第一批 200 条在途时关闭面板。
+  const b = board(300, 5);
+  const { loader, changes } = await loaded(b, "board");
+  await expand(loader, 255);
+  b.hold = "pages"; b.calls.length = 0;
+  b.items.push(item(301)); loader.refresh();
+  await until(() => b.calls.length === 2);
+  assert.deepEqual(b.calls[1], { before: "<e297", limit: 200 });
+  const seen = changes.length;
+  loader.dispose();
+  // 马上重开同一面板：新实例的首页请求等旧实例的请求结束。
+  const reopened = new PanelLoader("board", b.fetch);
+  reopened.refresh(); await tick(); await tick();
+  assert.equal(b.calls.length, 2, "旧请求在途时新实例不发请求");
+  b.hold = false; b.release();
+  await until(() => !reopened.view.running);
+  assert.deepEqual(b.calls.slice(2), [null], "旧实例不再发下一批，新实例只取首页");
+  assert.equal(changes.length, seen, "失效后不再通知");
+  assert.deepEqual(seqs(reopened.view.timeline), range(297, 301));
+  // 失效后调用不发请求。
+  loader.refresh(); loader.loadOlder(); await tick();
+  assert.equal(b.calls.length, 3);
+  reopened.dispose();
+});
+
+test("PanelLoader 其他面板类型：串行取最新内容；行动作只对当前内容里仍提供该动作、且没有刷新失败的行放行", async () => {
+  let content = { type: "list", items: [{ id: "row1", title: "条目", actions: ["a.retry"] }] };
+  let fail = false; const calls = [];
+  const loader = new PanelLoader("list", async (page) => { calls.push(page ?? null); if (fail) throw new Error("清单服务不可用"); return structuredClone(content); });
+  loader.refresh(); await until(() => !loader.view.running);
+  assert.equal(loader.view.timeline, null);
+  assert.equal(loader.allowsRow("row1", "a.retry"), true);
+  assert.equal(loader.allowsRow("row1", "a.other"), false);
+  assert.equal(loader.allowsRow("row2", "a.retry"), false);
+  // 第二轮 P2：刷新失败后显示旧内容，旧行不能再提交。
+  fail = true; loader.refresh(); await until(() => !loader.view.running);
+  assert.equal(loader.view.content.items[0].id, "row1"); assert.equal(loader.view.error.kind, "refresh");
+  assert.equal(loader.allowsRow("row1", "a.retry"), false);
+  // 恢复后插件撤下了动作。
+  fail = false; content = { type: "list", items: [{ id: "row1", title: "条目" }] }; loader.refresh(); await until(() => !loader.view.running);
+  assert.equal(loader.view.error, null); assert.equal(loader.allowsRow("row1", "a.retry"), false);
+  assert.equal(rowOffers({ type: "table", columns: [], rows: [{ rowId: "r", cells: {}, actions: ["x"] }] }, "r", "x"), true);
+  assert.equal(rowOffers({ type: "markdown", markdown: "" }, "r", "x"), false);
+  assert.deepEqual(calls, [null, null, null]);
+  // 加载更多只用于 timeline。
+  loader.loadOlder(); await tick(); assert.equal(calls.length, 3);
+  loader.dispose();
 });
 
 test("面板 HTTP：分页参数原样交给插件，参数和插件结果无效时拒绝", { timeout: 60000 }, async () => {

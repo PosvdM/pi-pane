@@ -259,7 +259,7 @@ test("timeline 面板：条目不满一屏时加载更早的条目，原来看�
   assert.ok(Math.abs(await offsetOf(page, "entry-39") - anchor) < 3, "原来看到的条目不移动");
 });
 
-test("timeline 面板：加载更多的结果和新的最新一段几乎同时到达时，阅读位置不跳", { timeout: 120_000 }, async (t) => {
+test("timeline 面板：加载更多进行中来了新条目，首页请求等加载更多结束后才发，多次通知合并成一次，阅读位置不跳", { timeout: 120_000 }, async (t) => {
   const s = await setup(t, say, options); if (!s) return;
   const { page } = s;
   await page.setViewportSize({ width: 1280, height: 600 });
@@ -268,28 +268,126 @@ test("timeline 面板：加载更多的结果和新的最新一段几乎同时�
   plugin().meeting();
   await node(page, "uitest:resource:board").click();
   await until(async () => (await ids(page)).length === 5, 5000);
-  // 拦住加载更多和随后的最新一段，拿到两份响应后同时放行。
-  const held = []; let holding = true;
-  await page.route(/\/panels\/uitest\.timeline/, (route) => { if (holding) held.push(route); else void route.continue(); });
+  // 拦住加载更多；期间来两次 panelChanged（不同的渲染批次）。
+  const held = []; const passed = []; let holding = true;
+  await page.route(/\/panels\/uitest\.timeline/, (route) => { if (holding) held.push(route); else { passed.push(route.request().url()); void route.continue(); } });
   await byId(page, "timeline").evaluate((el) => { el.scrollTop = 0; });
   const anchor = await offsetOf(page, "entry-56");
   await byId(page, "timeline-more").click();
   await until(() => held.length === 1, 5000);
+  assert.match(held[0].request().url(), /before=/);
   plugin().boardAdd(1);
-  await until(() => held.length === 2, 5000);
+  await sleep(300);
+  plugin().touchPanel("uitest.timeline", "uitest:resource:board");
+  await sleep(500);
+  assert.equal(held.length, 1, "加载更多在途时不发首页请求");
   holding = false;
-  const [older, latest] = held;
-  assert.match(older.request().url(), /before=/); assert.doesNotMatch(latest.request().url(), /before=/);
-  const responses = await Promise.all(held.map((route) => route.fetch()));
-  await Promise.all([latest.fulfill({ response: responses[1] }), older.fulfill({ response: responses[0] })]);
+  await held[0].continue();
   await page.locator('[data-item-id="entry-61"]').waitFor({ state: "attached" });
   await page.locator('[data-item-id="entry-6"]').waitFor({ state: "attached" });
   await sleep(300);
   assert.ok(Math.abs(await offsetOf(page, "entry-56") - anchor) < 3, "原来看到的条目不移动");
   await byId(page, "timeline-unread").filter({ hasText: "1 条新条目" }).waitFor();
+  assert.equal(passed.filter((url) => !/before=/.test(url)).length, 1, "两次通知合并成一次首页请求");
 });
 
-test("列表面板重新拉取失败后，保留的旧行不能再提交行动作，重新拉取成功后恢复", { timeout: 120_000 }, async (t) => {
+// 下面几个用例要让插件挂起一会儿，宿主超时放宽，免得挂起期间先超时。
+const patient = { ...options, serverOptions: () => ({ plugins: [pluginDir], pluginTimeoutMs: 15_000 }) };
+
+/** 打开讨论板（60 条），加载一次更早的条目，显示 entry-6…entry-60。 */
+async function expandedBoard(t) {
+  const s = await setup(t, say, patient); if (!s) return null;
+  const { page } = s;
+  await page.setViewportSize({ width: 1280, height: 600 });
+  await node(page, "uitest:session:a").waitFor();
+  const board = plugin().board;
+  plugin().boardAdd(60, { notify: false });
+  plugin().meeting();
+  await node(page, "uitest:resource:board").click();
+  await until(async () => (await ids(page)).length === 5, 5000);
+  await byId(page, "timeline-more").click();
+  await until(async () => (await ids(page)).length === 55, 5000);
+  return { page, board, latestIds: (n) => board.items.slice(-n).map((x) => x.id).join() };
+}
+
+test("timeline 面板：显示的最早条目被更正时间、排到最新一段里，刷新后已展开的历史不收回", { timeout: 120_000 }, async (t) => {
+  const b = await expandedBoard(t); if (!b) return;
+  const { page, board, latestIds } = b;
+  const at = board.items.findIndex((x) => x.id === "entry-6");
+  const [moved] = board.items.splice(at, 1); moved.time = new Date(Date.UTC(2026, 0, 1, 2, 0)).toISOString(); board.items.push(moved);
+  plugin().touchPanel("uitest.timeline", "uitest:resource:board");
+  await until(async () => (await ids(page)).join() === latestIds(55), 5000);
+  assert.ok(await byId(page, "timeline-more").isEnabled(), "仍可继续加载更早的条目");
+});
+
+test("timeline 面板：停在历史处时一次追加多于首页的条目，全部读回，提示的条数等于新增数", { timeout: 120_000 }, async (t) => {
+  const b = await expandedBoard(t); if (!b) return;
+  const { page, latestIds } = b;
+  await byId(page, "timeline").evaluate((el) => { el.scrollTop = 0; });
+  plugin().boardAdd(10);
+  await page.locator('[data-item-id="entry-70"]').waitFor({ state: "attached" });
+  await byId(page, "timeline-unread").waitFor();
+  assert.match(await byId(page, "timeline-unread").textContent(), /^10 条新条目/);
+  await until(async () => (await ids(page)).join() === latestIds(65), 5000);
+});
+
+test("timeline 面板：重读失败时保留原来的范围并提示错误，期间排队的刷新仍按原来的条数重读，重试后读回全部", { timeout: 120_000 }, async (t) => {
+  const b = await expandedBoard(t); if (!b) return;
+  const { page, board, latestIds } = b;
+  // 重读的分页请求挂起期间又来一次更新，随后分页失败；排队的刷新同样失败。
+  board.mode = "hold";
+  const before = board.calls.length;
+  plugin().boardAdd(1);
+  await until(() => board.calls.length === before + 2, 5000);
+  plugin().boardAdd(1);
+  await sleep(300);
+  board.mode = "fail"; board.release();
+  await until(() => board.calls.length >= before + 3, 5000);
+  await sleep(1000);
+  assert.deepEqual(board.calls.slice(before).map((c) => c?.limit ?? null), [null, 51, null, 52], "排队的刷新仍按原来的 55 条重读");
+  assert.equal((await ids(page)).join(), latestIds(57).split(",").slice(0, -2).join(), "失败时保留原来的范围");
+  await byId(page, "panel-error").filter({ hasText: "讨论板服务不可用" }).waitFor();
+  assert.ok(await byId(page, "timeline-more").isDisabled(), "刷新失败期间不能加载更多");
+  // 恢复后重试：读回原来的 55 条和 2 条新条目。
+  board.mode = "ok";
+  await byId(page, "panel-retry").click();
+  await until(async () => (await ids(page)).join() === latestIds(57), 5000);
+  assert.equal(await byId(page, "panel-error").count(), 0);
+});
+
+test("timeline 面板：多批重读进行中关闭面板，之后不再发请求；马上重开时新请求等旧请求结束", { timeout: 180_000 }, async (t) => {
+  const s = await setup(t, say, patient); if (!s) return;
+  const { page } = s;
+  await page.setViewportSize({ width: 1280, height: 600 });
+  await node(page, "uitest:session:a").waitFor();
+  const board = plugin().board;
+  plugin().boardAdd(300, { notify: false });
+  plugin().meeting();
+  await node(page, "uitest:resource:board").click();
+  await until(async () => (await ids(page)).length === 5, 5000);
+  for (let n = 55; n <= 255; n += 50) {
+    await byId(page, "timeline-more").click();
+    await until(async () => (await ids(page)).length === n, 5000);
+  }
+  // 重读第一批（200 条）挂起时切到其他节点，再马上切回来。
+  board.mode = "hold";
+  const before = board.calls.length;
+  plugin().boardAdd(1);
+  await until(() => board.calls.length === before + 2, 5000);
+  assert.deepEqual(board.calls.slice(before), [null, { before: "游标/" + Buffer.from("entry-297").toString("base64"), limit: 200 }]);
+  await node(page, "uitest:session:a").click();
+  await page.getByText("开始任务甲").waitFor();
+  await node(page, "uitest:resource:board").click();
+  await sleep(500);
+  assert.equal(board.calls.length, before + 2, "旧请求在途时重开的面板不发请求");
+  assert.equal(await byId(page, "panel-loading").count(), 1);
+  board.mode = "ok"; board.release();
+  await until(async () => (await ids(page)).join() === "entry-297,entry-298,entry-299,entry-300,entry-301", 5000);
+  await sleep(500);
+  assert.deepEqual(board.calls.slice(before + 2), [null], "关闭的面板不再发下一批，重开的面板只取首页");
+});
+
+test("列表面板重新拉取失败后，保留的旧行不能再提交行动作（含已打开的附带表单），重新拉取成功后恢复", { timeout: 120_000 }, async (t) => {
   const s = await setup(t, say, options); if (!s) return;
   const { page } = s;
   await node(page, "uitest:session:a").click();
@@ -308,4 +406,24 @@ test("列表面板重新拉取失败后，保留的旧行不能再提交行动�
   plugin().touchPanel("uitest.checklist");
   await panel.locator('[data-testid="panel-error"]').waitFor({ state: "detached" });
   assert.equal(await action.isDisabled(), false);
+  // 附带表单已经打开时刷新失败：提交后不调用插件，提示面板内容已变化。
+  const retries = () => plugin().calls.invoke.filter((c) => c.actionId === "uitest.retry" && c.target?.rowId === "row1").length;
+  await action.click();
+  await byId(page, "form-dialog").filter({ hasText: "返工说明" }).waitFor();
+  plugin().setFailList(true);
+  plugin().touchPanel("uitest.checklist");
+  await panel.locator('[data-testid="panel-error"]').waitFor();
+  await byId(page, "form-dialog").locator("textarea").fill("旧行");
+  await byId(page, "form-submit").click();
+  await sleep(500);
+  assert.equal(retries(), 0, "刷新失败后不提交旧行的动作");
+  await byId(page, "toast").filter({ hasText: "面板内容已变化" }).waitFor();
+  // 恢复后正常提交。
+  plugin().setFailList(false);
+  await panel.locator('[data-testid="panel-retry"]').click();
+  await panel.locator('[data-testid="panel-error"]').waitFor({ state: "detached" });
+  await action.click();
+  await byId(page, "form-dialog").locator("textarea").fill("新行");
+  await byId(page, "form-submit").click();
+  await until(() => retries() === 1, 5000);
 });

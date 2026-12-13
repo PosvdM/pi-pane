@@ -241,11 +241,15 @@ export default function createPlugin() {
       async content(panelId, nodeId, page) {
         if (panelId === "uitest.meeting") return structuredClone(steps);
         if (panelId === "uitest.timeline") {
-          // 加载更多（带 page）按 board.mode 返回：ok 正常；fail 抛错；hang 一直不返回（宿主超时）；hold 等 board.release()；invalid 返回其他类型。
+          // 加载更多（带 page）按 board.mode 返回：ok 正常；fail 抛错；hang 一直不返回（宿主超时）；hold 等 board.release()，
+          // 放行时 mode 已改为 fail 则抛错；invalid 返回其他类型。
           board.calls.push(page ? structuredClone(page) : null);
           if (page && board.mode === "fail") throw new Error("讨论板服务不可用");
           if (page && board.mode === "hang") await new Promise(() => {});
-          if (page && board.mode === "hold") await new Promise((resolve) => { board.release = resolve; });
+          if (page && board.mode === "hold") {
+            await new Promise((resolve) => { board.release = resolve; });
+            if (board.mode === "fail") throw new Error("讨论板服务不可用");
+          }
           if (page && board.mode === "invalid") return { type: "list", items: [] };
           return boardPage(page);
         }
