@@ -43,7 +43,7 @@
 | `packages/server/src/assets.ts` | 上传资源、草稿编码、历史图片引用、缓存与清理 |
 | `packages/server/src/bridge.ts` | 独立的 Agent 级回连凭证和实例 fencing |
 | `packages/server/src/trust.ts` | 启动前及进程内切换时的信任预判与询问 |
-| `packages/server/src/plugins/` | 插件加载与隔离、按需主会话树、上下文资源、事务幂等、持久表单和横幅 |
+| `packages/server/src/plugins/` | 插件加载与隔离、按需主会话树、上下文资源、事务幂等、持久表单和横幅；`panels.ts` 校验面板内容（`timeline`、`steps` 逐个字段）并解析 timeline 的分页参数 |
 | `packages/bridge-extension/src/` | 会话替换和写锁回报、信任决定、就绪握手、图片顺序还原 |
 | `packages/web/` | Vite 与 Preact 浏览器界面、会话事件投影和草稿 |
 
@@ -64,6 +64,8 @@
 | `lib/plugin-ui.ts`、`lib/plugin-session.ts` | 持久表单（含重连对齐）、横幅、通知、面板修订号，动作与表单的提交和查询；插件会话按能力取快照和订阅、重试、发送与停止 |
 | `lib/operation.ts` | 结果需要确定的一次操作（动作调用、向插件会话发消息）：首次响应和每次“查询结果”的返回交给同一个对象结算。提交时移出输入框的原文是在途提交，首次结算时交给 `settle` 一次（送达为 `sent`，确定没有执行为 `failed`，处理中和结果未知为 `unknown`，由 `finishSubmit` 处理）；查询请求本身失败时不结算原操作。不依赖 DOM，由 `web-operation` 直接测试 |
 | `lib/plugin-state.ts` | 插件界面中不依赖 DOM 的规则：通知保留、横幅折叠、标题栏动作上限、侧栏宽度范围、输入框文字放回，由 `web-logic` 直接测试 |
+| `lib/timeline.ts` | timeline 面板的加载更多与刷新规则（纯函数）：按 `id` 合并更早的一页；`panelChanged` 后用户向上加载过时按条数重读并整体替换，计算新条目数。不依赖 DOM，由 `plugins-panels` 直接测试 |
+| `lib/panel-loader.ts` | `PanelLoader`：一个面板和节点的全部 `content()` 请求，串行执行，通知合并，失败时保留原来的显示，失效后不再发请求；同一面板和节点的请求跨实例排队。不依赖 DOM，由 `plugins-panels` 直接测试 |
 | `lib/draft.ts`、`lib/images.ts`、`lib/blobs.ts` | 图文草稿运算、图片缩放与上传、取图及 blob URL 缓存 |
 | `lib/tab.ts` | 标签页标识：`sessionStorage` 中的 tabId，页面存活期间持有 `pi-pane.tab.<tabId>`，复制标签页时换新；没有 Web Locks 时每次加载换新 |
 | `lib/restored.ts` | 按标签页分键的输入框草稿（写入失败时暂存内存）和已关闭标签页草稿的收养（含等待其他标签页关闭）、在途提交与页面关闭后的取回、归属不明提示；停止、关闭清出或没有送达的草稿按会话交给输入框，未挂载时存入待放回记录 |
@@ -74,6 +76,7 @@
 | `lib/store.ts`、`lib/types.ts` | 可订阅状态容器、前端协议类型出口 |
 | `components/Sidebar.tsx`、`components/Chat.tsx` | 待处理区、主会话与插件节点合并的会话树、菜单与侧栏面板；主会话的聊天记录与会话状态布局 |
 | `components/PluginSession.tsx`、`components/Panels.tsx`、`components/PluginDialogs.tsx` | 插件会话视图；面板内容渲染与节点面板（插件节点和主会话共用，“详情”开关与窄屏抽屉）；表单、横幅、通知 |
+| `components/StepsPanel.tsx`、`components/TimelinePanel.tsx` | `steps` 面板（标题、进度、各步状态）；`timeline` 面板（条目、向上加载更多、按锚点条目恢复阅读位置、新条目到达时的跟随与“N 条新条目”提示） |
 | `components/Composer.tsx`、`components/Message.tsx` | 输入框、图片占位符与命令补全；消息、思考和工具卡片渲染 |
 | `components/ComposerDrafts.tsx` | 输入框草稿的挂载流程，主会话和插件会话的输入框共用：读出本标签页的草稿、登记放回目标并取走待放回记录、取回无人等待的在途提交、收养已关闭标签页的草稿、延迟写入与立即写入；输入框上方的存储不足和归属不明提示 |
 | `components/SavedDrafts.tsx` | 输入框上方的待取回条：列出该会话未领取的清出草稿记录，“放回输入框”或“放弃”；本页结果未知的领取标“领取结果未知”，“重试” |
@@ -109,7 +112,7 @@
 
 `test/fixtures/fake-provider.ts` 的 `waitForFile` 片段等待指定文件出现，并响应取消信号；日志中的 `waiting` 记录表示模型已进入门闩。浏览器回归通过临时现场中的文件解除门闩，控制当前回合的结束时机，避免用固定延迟猜测排队窗口。
 
-`test/fixtures/ui-plugin/` 是插件界面测试用的插件（id `uitest`，显示名称“测试插件”），与服务端同进程加载，测试通过 `globalThis.__uiPlugin` 增删节点、推送会话事件、发布表单和横幅、发送通知、让取快照失败或让动作超时。以 `startServer(fixture, { plugins: [<该目录>] })` 加载。`test/fixtures/ui-plugin-2/`（id `uitest2`）是第二个插件，节点挂在 `uitest` 的节点下、侧栏面板与 `uitest` 同名，另有一个资源节点及其节点面板，用于跨来源的树、按来源区分的面板和资源节点的点击，测试通过 `globalThis.__uiPlugin2` 推送面板变化。
+`test/fixtures/ui-plugin/` 是插件界面测试用的插件（id `uitest`，显示名称“测试插件”），与服务端同进程加载，测试通过 `globalThis.__uiPlugin` 增删节点、推送会话事件、发布表单和横幅、发送通知、让取快照失败或让动作超时；`meeting()` 加入会议分组（`steps` 面板 `uitest.meeting`）和其下的讨论板资源节点（分页的 `timeline` 面板 `uitest.timeline`），`setSteps()`、`boardAdd()` 改内容并推送 `panelChanged`，`boardPrepend()` 补录更早的条目，`touchPanel()` 只推送 `panelChanged`，`board.mode` 让加载更多报错、不返回、等待放行或返回其他类型，`board.legacy` 让讨论板不给 `beforeCursor`，`setFailList()` 让列表面板 `uitest.checklist` 拉取失败。以 `startServer(fixture, { plugins: [<该目录>] })` 加载。`test/fixtures/ui-plugin-2/`（id `uitest2`）是第二个插件，节点挂在 `uitest` 的节点下、侧栏面板与 `uitest` 同名，另有一个资源节点及其节点面板，用于跨来源的树、按来源区分的面板和资源节点的点击，测试通过 `globalThis.__uiPlugin2` 推送面板变化。
 
 构建后可执行：
 
@@ -279,6 +282,20 @@ CLI 的静态目录默认是相对 server dist 的 `../../web/dist`，可用配�
 | 主会话名称 | `plugins-main-title`：真实 pi 改名、扩展清空名称、重启后的只读打开及只读文件更新，同步反映在 mainSessions、树订阅和新快照，状态缓存不覆盖较新名称；所有名称入口统一处理空白和清空值，目录与打开前后覆盖长Unicode（截断加“…”）、多行与空白、只有图片标签、无文本、真实占位字面量及文本块矩阵；只读打开后快照的 `title` 与侧栏一致（有名称时为名称），超过一页的会话快照的 `title` 仍取真正的首条用户消息、读取更早的历史后不变；`web-logic`：短标题规则的用例。 |
 | 前端列表与插件目录一致 | `plugins-main-title`：同一矩阵在打开前后比较 `GET /api/sessions`、`MainSessionsApi.get` 与树节点的名称、标题（列表无文本时为空字符串，树回退为 id）、消息数、托管、状态、文件和目录；托管中改名与清空名称后列表与插件目录取值相同；`web-api`：登记会话的消息数取模型、修改时间取存储目录、空白名称视为未设置；`plugins-main-sync`：活动时间取存储目录与登记会话中较新的值。 |
 | 公共 API 契约 | `plugin-api-contract`：导出类型与真实示例实现的 TypeScript 编译、原生 RPC 不外泄、当前与上一版本范围协商、畸形范围拒绝，以及测试插件完整能力与故障。 |
+
+## M4 面板自动化验收
+
+M4 只实现了 pi-pane 一侧的 `steps`、`timeline` 面板，验收使用测试插件；与 pi-agora 会议、board 的联调等 agora 切片 3 实现后在 pi-agora 仓库进行。
+
+| 验收项 | 测试文件与断言 |
+| --- | --- |
+| 内容校验与分页参数 | `plugins-panels`：`timeline` 条目字段（`seq` 可以是分数）、`refs`（含稀疏数组的空位）、`id` 唯一、`beforeCursor` 为 1–1024 个字符的良构字符串（含未配对代理项时无效），`hasMoreBefore` 为 true 而没有 `beforeCursor` 的首页合法；`steps` 的状态取值、`id` 唯一、`0 ≤ current ≤ total`（可以是分数），只在原型 getter 上的字段按缺失处理；返回 JSON 往返后的副本；其他类型只检查 `type`；带分页参数时必须返回 `timeline` 且条数不超过 `limit`；`before` 和 `limit`（1–200，默认 50）的取值；HTTP 把游标和条数原样交给插件，参数无效返回 400 `invalidPanelPage`，插件结果无效返回 502 `invalidPluginResult` |
+| 加载更多与刷新 | `plugins-panels`：没有游标时只提示、不发分页请求；更早一页里重复的 `id` 保留较新的一份，没有新条目（含忽略 `page`、返回最新一段）时停止；加载失败时保留条目、可以重试；同一分页边界补录后刷新用新的游标；向上加载过时按条数重读，历史条目的修改、删除、换位和原来最早条目的时间更正都不改变显示的范围，删除后多读进来的更早条目不算新条目；新条目多于首页时全部读回并如实计数，超过 50 条时截到原条数加 50，读回的范围里没有原来的条目时计数为下限 |
+| `PanelLoader` | `plugins-panels`：所有请求一次一个，分页或首页请求在途时的多次通知合并成一次、结束后再取最新一段；重读失败时保留刷新前的显示和展开范围，排队的刷新仍按原来的条数重读，失败期间不能加载更多，重试成功后读回全部，首页失败同样保留；重读多批时失效后不再发请求、不再通知，同一 lane 的新实例等旧实例在途的请求结束后才发请求；其他面板类型串行取内容，行动作只对当前内容里仍提供该动作、且没有刷新失败的行放行 |
+| 协议类型 | `plugin-api-contract`：`content()` 的 `page` 参数和 `beforeCursor` 通过类型检查，示例插件 `sample.log` 按游标分页 |
+| `steps` 面板 | `web-e2e-panels`：会议分组默认显示会议进度，标题、`current / total`、各步状态与文字标签，`detail` 按 Markdown 渲染、原始 HTML 和 `javascript:` 链接不生效；`panelChanged` 后重新拉取；插件结果无效时保留已显示的步骤并提示错误，之后的有效内容清除错误；点击带 `nodeId` 的步骤打开节点 |
+| `timeline` 面板 | `web-e2e-panels`：首次显示最新一段并停在底部；两次加载更多带插件给的游标和 50 条上限，原来看到的条目位置不变，取到最早的条目后不再提供；不在底部时来新条目位置不变、显示“N 条新条目”，在底部时跟随；`note`、引用（已加载时可跳转，未加载时不可点）和原始 HTML 不渲染；只影响其他节点的 `panelChanged` 不重新拉取；一次来了超过一页的新条目时重读已加载的范围，更早的条目都还在；加载中来新条目时等加载结果应用后再刷新，不重复、不倒序；插件报错、宿主超时和返回其他类型时保留已加载的条目并提供“重试”，重试成功后取到最早的条目。没有 `beforeCursor` 的首页正常显示并提示“还有更早的条目，此插件不支持加载”；同一分页边界补录后出现“加载更早的条目”；已加载的历史条目加附注、删除、换位后刷新显示插件当前的内容；条目不满一屏时加载更多，原来看到的条目不移动；加载更多进行中来了新条目时首页请求等加载更多结束后才发，两次通知合并成一次首页请求，阅读位置不跳；显示的最早条目更正时间、排进最新一段后已展开的历史不收回；停在历史处一次追加多于首页的条目时全部读回，提示条数等于新增数；重读失败时保留原来的范围并提示错误，排队的刷新仍按原来的条数重读，“加载更早的条目”禁用，“重试”后读回全部；多批重读进行中关闭面板后不再发请求，马上重开时新请求等旧请求结束 |
+| 面板刷新失败 | `web-e2e-panels`：列表面板重新拉取失败时保留已显示的行，行动作禁用，重新拉取成功后恢复；附带表单已经打开时刷新失败，提交后不调用插件并提示“面板内容已变化，操作未执行”，“重试”成功后可以正常提交 |
 
 ## 图片上限观测
 

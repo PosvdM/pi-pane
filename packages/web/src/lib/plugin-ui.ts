@@ -278,22 +278,29 @@ export function invokeAction(spec: ActionSpec, target: ActionTarget | undefined,
   return actionOperation({ key: newId(), spec, ...(target ? { target } : {}), ...(input ? { input } : {}) }, onOpenNode, text).run();
 }
 
-/** 动作的点击流程：确认 → resolveForm → invoke（plugin-api.md“动作”）。用户在确认或附带表单处放弃时返回 abandoned。 */
-export async function runAction(source: string, actionId: string, target: ActionTarget | undefined, onOpenNode?: (nodeId: string) => void): Promise<OpState | "abandoned"> {
+/**
+ * 动作的点击流程：确认 → resolveForm → invoke（plugin-api.md“动作”）。用户在确认或附带表单处放弃时返回 abandoned。
+ * allowed 有值时在调用插件前再核对一次（如面板行动作：确认框打开期间面板刷新失败或该行不再提供这个动作），不通过时不调用。
+ */
+export async function runAction(source: string, actionId: string, target: ActionTarget | undefined, onOpenNode?: (nodeId: string) => void, allowed?: () => boolean): Promise<OpState | "abandoned"> {
   const spec = actionSpec(source, actionId);
   if (!spec) { toast("插件没有声明这个动作", "error"); return "notRun"; }
   if (spec.confirm && !(await confirmInApp(spec.confirm, spec.danger))) return "abandoned";
+  const withdrawn = () => { if (!allowed || allowed()) return false; toast("面板内容已变化，操作未执行", "error"); return true; };
   const key = newId();
   if (spec.hasForm) {
+    if (withdrawn()) return "notRun";
     let form: FormSpec | null;
     try { form = (await api<{ form: FormSpec | null }>(pluginPath(source, `actions/${encodeURIComponent(actionId)}/form`), { target })).form; }
     catch (error) { toast((error as Error).message, "error"); return "notRun"; }
     if (form) {
       const outcome = await askForm("action:" + key, form);
       if (outcome?.status !== "submitted") return "abandoned";
+      if (withdrawn()) return "notRun";
       return actionOperation({ key, spec, ...(target ? { target } : {}), input: outcome.values, formId: form.id, formRevision: form.revision }, onOpenNode).run();
     }
   }
+  if (withdrawn()) return "notRun";
   return actionOperation({ key, spec, ...(target ? { target } : {}) }, onOpenNode).run();
 }
 

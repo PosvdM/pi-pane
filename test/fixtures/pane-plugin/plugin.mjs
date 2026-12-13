@@ -149,8 +149,22 @@ export default function createPlugin() {
       },
     },
     panels: {
-      list() { return [{ id: 'sample.panel', source: 'sample', title: '示例面板', placement: 'sidebar', revision: 1 }]; },
-      async content(panelId) {
+      list() {
+        return [
+          { id: 'sample.panel', source: 'sample', title: '示例面板', placement: 'sidebar', revision: 1 },
+          { id: 'sample.log', source: 'sample', title: '示例记录', placement: 'sidebar', revision: 1 },
+        ];
+      },
+      /** sample.log 是 7 条记录的 timeline：不带 page 时返回最新的 3 条，带 page 时返回游标之前最新的 limit 条。 */
+      async content(panelId, nodeId, page) {
+        if (panelId === 'sample.log') {
+          const all = Array.from({ length: 7 }, (_, i) => ({ id: `log-${i + 1}`, seq: i + 1, badge: '记录', author: 'sample', markdown: `第 ${i + 1} 条`, time: '2026-01-01T00:00:00.000Z' }));
+          const end = page ? Number(page.before.slice('before:'.length)) - 1 : all.length;
+          if (!Number.isSafeInteger(end) || end < 0 || end > all.length) throw new Error('游标无效');
+          const items = all.slice(Math.max(0, end - (page?.limit ?? 3)), end);
+          const more = items.length > 0 && items[0].seq > 1;
+          return { type: 'timeline', items, hasMoreBefore: more, ...(more ? { beforeCursor: `before:${items[0].seq}` } : {}) };
+        }
         if (panelId !== 'sample.panel') throw new Error('示例面板不存在');
         return { type: 'keyValue', rows: [{ key: '来源', value: 'sample' }] };
       },

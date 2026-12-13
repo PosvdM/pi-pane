@@ -2,6 +2,7 @@ import type { IncomingMessage } from "node:http";
 import type { ActionInvocation, SessionRef } from "@pi-pane/plugin-api";
 import { assert, PaneError } from "../errors.js";
 import { PluginHost } from "./host.js";
+import { panelPage } from "./panels.js";
 
 export const NOT_PLUGIN_ROUTE = Symbol("notPluginRoute");
 export interface PluginHttpContext {
@@ -39,7 +40,10 @@ export async function pluginHttp(context: PluginHttpContext): Promise<unknown> {
   });
   if (method === "GET" && operation === "forms") return { forms: host.operations.pending(source) };
   const panel = operation.match(/^panels\/([^/]+)$/);
-  if (method === "GET" && panel) return host.panel(source, decodeURIComponent(panel[1]), url.searchParams.get("nodeId") ?? undefined);
+  if (method === "GET" && panel) {
+    const page = panelPage(url.searchParams.get("before"), url.searchParams.get("limit"));
+    return host.panel(source, decodeURIComponent(panel[1]), url.searchParams.get("nodeId") ?? undefined, page);
+  }
   const action = operation.match(/^actions\/([^/]+)\/(form|invoke)$/);
   if (method === "POST" && action) {
     const value = await body(); const actionId = decodeURIComponent(action[1]);
