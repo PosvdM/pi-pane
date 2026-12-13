@@ -544,7 +544,7 @@ test("#43 长连续文字的通知（第二轮 P2）：提示列不横向滚动�
   const { page, fixture } = s;
   await page.setViewportSize({ width: 1000, height: 650 });
   await newSession(page, fixture);
-  plugin().notify({ id: "long-name", level: "info", sticky: true, title: "构建产物 " + "release-candidate-build-artifact-".repeat(6) + "x86_64.tar.gz" });
+  plugin().notify({ id: "long-name", level: "info", sticky: true, title: "构建产物 " + "release_candidate_build_artifact_".repeat(6) + "x86_64.tar.gz" });
   const long = byId(page, "notification").filter({ hasText: "构建产物" });
   await long.waitFor();
   const box = await long.boundingBox();
