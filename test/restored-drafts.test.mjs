@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { prependDrafts } from "../packages/web/src/lib/draft.ts";
 import {
   ADOPT_SETTLE_MS, FLIGHT_GRACE_MS, FLIGHT_STALE_MS, addNotice, adoptDrafts, attachComposer, batchPrefix, beginSubmit, clearNotice, deliverRestored, draftKey, draftPrefix, encodeId,
-  finishSubmit, flightPrefix, FLIGHT_HELD_RECHECK_MS, legacyDraftKey, legacyLock, loadDraft, loadNotice, noticeKey, recoverFlights, saveDraft, takePending, unsavedSessions, watchOwner,
+  finishSubmit, flightPrefix, FLIGHT_HELD_RECHECK_MS, legacyDraftKey, legacyLock, loadDraft, loadNotice, noticeKey, recoverFlights, saveDraft, takeHeld, takePending, unsavedSessions, watchOwner,
 } from "../packages/web/src/lib/restored.ts";
 import { tabLock } from "../packages/web/src/lib/tab.ts";
 
@@ -240,6 +240,105 @@ test("在途提交：送达后丢弃，失败原样放回、结果无法确认�
   takePending(storage, "A");
   assert.deepEqual(back.received, [[sure(text("切走后失败"))]]);
   detachBack();
+});
+
+/** 模拟 session.ts 的交接条件：stops 为发送后本页每次导航去的会话（undefined 为未定）。 */
+function handoff(target, stops = [target]) {
+  const box = { stops, released: 0 };
+  box.handle = { target, intact: () => box.stops.every((id) => id === target), broken: () => box.stops.some((id) => id !== undefined && id !== target), release: () => { box.released++; } };
+  return box;
+}
+
+test("在途提交：冷启动换了会话 id 时先存成原会话的待放回记录，新会话的输入框在本页挂载、一直跟着它时才移过去（#42）", async () => {
+  const storage = new MemoryStorage(); const locks = fakeLocks();
+  // 错误先于替换事件到达时原会话的输入框可能还没卸载：不交给它，直接存成记录。
+  const old = composer(); const detachOld = attachComposer("A", old.handle);
+  const pending = beginSubmit(storage, "A", image("p"), locks);
+  const h = handoff("B");
+  finishSubmit(storage, pending, "failed", h.handle);
+  assert.deepEqual(old.received, [], "不交给原会话已挂载的输入框");
+  detachOld();
+  assert.deepEqual(flightKeys(storage, "A"), [], "在途记录已删除");
+  assert.equal(batchKeys(storage, "A").length, 1, "拒绝到达时就写原会话的待放回记录（兜底）");
+  assert.equal(batchKeys(storage, "B").length, 0, "不写新会话的共用记录");
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.ok(!locks.held.has(pending.key), "结束后释放锁");
+  // 新会话的输入框挂载：在原会话记录的锁内移过去，之后删除原会话的记录；失败的不另提示。
+  const fresh = composer(); const detachFresh = attachComposer("B", fresh.handle);
+  await takeHeld(storage, "B", locks);
+  assert.ok(locks.requested.includes(batchPrefix("A")), "在原会话待放回记录的锁内");
+  assert.deepEqual(fresh.received, [[sure(image("p"))]]);
+  assert.deepEqual(fresh.messages, [null]);
+  assert.equal(batchKeys(storage, "A").length, 0, "移过去之后删除原会话的记录");
+  assert.equal(h.released, 1);
+  await takeHeld(storage, "B", locks);
+  assert.equal(fresh.received.length, 1, "只交付一次");
+  // 新会话的输入框已挂载、一直跟着它：直接放进去（输入框立即保存），不写原会话；结果无法确认时标记归属不明。
+  const unknown = beginSubmit(storage, "A", text("结果未知"), locks);
+  finishSubmit(storage, unknown, "unknown", handoff("B", ["B", "B"]).handle);
+  assert.deepEqual(fresh.received.at(-1), [unsure(text("结果未知"))]);
+  assert.equal(batchKeys(storage, "A").length, 0);
+  assert.deepEqual(flightKeys(storage, "A"), []);
+  // 切走再回到新会话（轨迹断了）：与没有换会话时相同，存成原会话的记录，挂着的新会话输入框不放。
+  const back = beginSubmit(storage, "A", text("切走过"), locks);
+  const broken = handoff("B", ["B", "C", "B"]);
+  finishSubmit(storage, back, "failed", broken.handle);
+  assert.equal(fresh.received.length, 2, "新会话的输入框不放");
+  assert.equal(batchKeys(storage, "A").length, 1);
+  assert.equal(broken.released, 1);
+  await takeHeld(storage, "B", locks);
+  assert.equal(fresh.received.length, 2);
+  detachFresh();
+  for (const key of batchKeys(storage, "A")) storage.removeItem(key);
+});
+
+test("在途提交：冷启动换了会话 id 后的交接在新会话的输入框挂载时核对，断了或原会话的记录已被取走时不移（#42）", async () => {
+  const storage = new MemoryStorage(); const locks = fakeLocks();
+  // 结束时轨迹还没定（侧栏打开还没返回），挂载前定成了别的会话：不移，原会话的记录保留。
+  const first = beginSubmit(storage, "A", text("去了别处"), locks);
+  const away = handoff("B", ["B", undefined]);
+  finishSubmit(storage, first, "failed", away.handle);
+  assert.equal(batchKeys(storage, "A").length, 1);
+  away.stops[1] = "C";
+  const b = composer(); const detachB = attachComposer("B", b.handle);
+  await takeHeld(storage, "B", locks);
+  assert.deepEqual(b.received, [], "交接断了不移");
+  assert.equal(batchKeys(storage, "A").length, 1, "原会话的记录保留，回到原会话时取回");
+  assert.equal(away.released, 1, "断了的交接不再跟踪");
+  detachB();
+  // 侧栏打开返回的正是新会话：轨迹完整，挂载时移过去。
+  for (const key of batchKeys(storage, "A")) storage.removeItem(key);
+  const second = beginSubmit(storage, "A", text("点了当前会话"), locks);
+  const clicked = handoff("B", ["B", undefined]);
+  finishSubmit(storage, second, "failed", clicked.handle);
+  clicked.stops[1] = "B";
+  const b2 = composer(); const detachB2 = attachComposer("B", b2.handle);
+  await takeHeld(storage, "B", locks);
+  assert.deepEqual(b2.received, [[sure(text("点了当前会话"))]]);
+  assert.equal(batchKeys(storage, "A").length, 0);
+  detachB2();
+  // 另一标签页挂着原会话、已按原有行为取走了那条记录：不再放进新会话，避免放两次。
+  const third = beginSubmit(storage, "A", text("被另一页取走"), locks);
+  finishSubmit(storage, third, "failed", handoff("B").handle);
+  for (const key of batchKeys(storage, "A")) storage.removeItem(key);
+  const b3 = composer(); const detachB3 = attachComposer("B", b3.handle);
+  await takeHeld(storage, "B", locks);
+  assert.deepEqual(b3.received, []);
+  detachB3();
+});
+
+test("在途提交：冷启动换了会话 id、存储写满时原会话的记录照原有行为暂存在内存并标记未保存，新会话挂载时仍能移过去（#42）", async () => {
+  const storage = new MemoryStorage(); const locks = fakeLocks();
+  const flight = beginSubmit(storage, "A", text("写满"), locks);
+  storage.quota = 0;
+  finishSubmit(storage, flight, "failed", handoff("B").handle);
+  assert.ok(unsavedSessions.get().has("A"), "原会话有只在内存中的记录，关闭页面前会提醒");
+  storage.quota = Infinity;
+  const b = composer(); const detach = attachComposer("B", b.handle);
+  await takeHeld(storage, "B", locks);
+  assert.deepEqual(b.received, [[sure(text("写满"))]]);
+  assert.ok(!unsavedSessions.get().has("A"), "移过去之后内存中的记录删除");
+  detach();
 });
 
 test("在途提交：页面关闭后遗留的记录按结果无法确认放回，仍有页面等待的记录不动", async () => {

@@ -14,7 +14,7 @@ import { BridgeBroker } from "./bridge.js";
 import { ControlQueue, RequestLedger } from "./control.js";
 import { CLEARED_SAVE_TIMEOUT_MS, RpcSubprocessDriver, verifyStopped, type ClearedQueue, type DriverHandle, type DriverOptions } from "./driver.js";
 import { DraftOutbox, type SavedDraft, type SavedDrafts, type SavedDraftsReason } from "./draft-outbox.js";
-import { assert, duration, PaneError } from "./errors.js";
+import { assert, duration, PaneError, Relocated } from "./errors.js";
 import { SessionModel } from "./model.js";
 import { fileKey, PiStore, readSession, type Entry } from "./store.js";
 import { TrustDecisions } from "./trust.js";
@@ -35,6 +35,10 @@ interface QueueCapture { mirror: QueueMirror; encoded: Map<string, DraftNode[]> 
 /** 清出的文字及对应的原草稿；keys 为已取回、需要释放的编码草稿记录。 */
 interface ClearedDrafts { texts: string[]; drafts: DraftNode[][]; uncertain: DraftNode[][]; keys: string[] }
 const mutations = new Set(["prompt", "steer", "follow_up", "stop", "close", "restart", "set_model", "set_thinking_level", "compact", "new_session", "fork", "clone", "set_session_name", "export"]);
+/** 控制请求冷启动 pi 后会话换成了 landed 时，错误带上它（PaneErrorBody.sessionId），其余照原错误返回（Relocated）。 */
+function relocated(error: unknown, id: string, landed: string | undefined): unknown {
+  return landed === undefined || landed === id ? error : new Relocated(error, landed);
+}
 export interface SessionManagerOptions extends DriverOptions { idleReclaimMs?: number }
 export class Sessions {
   readonly ledger: RequestLedger;
@@ -251,7 +255,12 @@ export class Sessions {
   }
   command(id: string, request: ControlRequest): Promise<any> {
     const priority = ["stop", "close", "restart"].includes(request.command?.type);
-    return this.ledger.execute(request.requestId, { sessionId: id, ...request }, () => this.inflight.run("sessions.command", () => this.record(id).control.run(async (signal) => {
+    return this.ledger.execute(request.requestId, { sessionId: id, ...request }, () => this.inflight.run("sessions.command", () => {
+    // 本请求冷启动 pi 后输入所在的会话：启动时 pi 换了会话 id（rebind 原地把记录改成新 id）时与 id 不同，
+    // 之后的错误带上它，浏览器据此把没有送达的内容放回新会话（architecture.md“提交即清空”）。在交给 pi 之前定下，
+    // 之后扩展在运行中切到的会话不算。
+    let landed: string | undefined;
+    return this.record(id).control.run(async (signal) => {
       let session = this.record(id); const model = session.model; const command = request.command;
       assert(command && mutations.has(command.type), "unsupportedCommand", "不支持此会话控制命令");
       let rpc = toPiControlCommand(command);
@@ -287,7 +296,7 @@ export class Sessions {
           assert(available, "unsupportedCommand", `pi-pane 不支持 /${name}，请在终端中使用 pi`);
         }
       }
-      if (!session.handle) await this.start(session, false, signal);
+      if (!session.handle) { await this.start(session, false, signal); landed = session.id; }
       signal.throwIfAborted();
       assert(fileKey(session.file) === requestedFile, "epochChanged", "会话启动期间已切换，请重新确认目标会话", 409);
       assert(session.handle?.acceptingInput, "bridgeNotReady", "pane-bridge 尚未就绪，不能发送输入", 409);
@@ -337,7 +346,8 @@ export class Sessions {
         session.model.emit({ type: "pane_diagnostic", message: String(error) });
       }
       return { status: "accepted", ...(result ? { result } : {}), snapshot: this.view(session) };
-    }, priority)), priority);
+    }, priority).catch((error) => { throw relocated(error, id, landed); });
+    }), priority);
   }
   async query(id: string, type: string): Promise<PaneQueryResults[PaneQueryType]> {
     assert(isPaneQueryType(type), "unsupportedQuery", "不支持此会话查询"); const session = this.record(id);

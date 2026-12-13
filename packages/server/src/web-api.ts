@@ -155,8 +155,11 @@ export interface PaneSavedDraftsList { records: PaneSavedDrafts[] }
 /** 领取的结果：claimed 时记录已删除、内容交给本次请求；gone 表示记录已被领取、已过期或不存在。 */
 export type PaneClaimResult = { status: "claimed"; record: PaneSavedDrafts } | { status: "gone" };
 
-/** 错误响应体；HTTP 状态码见 architecture.md。 */
-export interface PaneErrorBody { error: string; message: string }
+/**
+ * 错误响应体；HTTP 状态码见 architecture.md。sessionId 只出现在控制请求的错误中，且只在这次请求冷启动 pi、会话换了 id 时出现：
+ * 为这条输入交给 pi（或被拒绝）时所在的新会话 id（architecture.md“提交即清空”）。
+ */
+export interface PaneErrorBody { error: string; message: string; sessionId?: string }
 
 /** pi 扩展 UI 请求，经 WebSocket `ui_request` 推送。对话框带 expiresAt 时到期由 pi 按默认值处理。 */
 export type PaneUiRequest =

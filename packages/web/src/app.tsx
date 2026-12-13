@@ -44,7 +44,13 @@ function Main() {
         {net.state !== "open" && <div class="net-banner" data-testid="net-banner">{net.state === "connecting" ? "正在连接…" : "连接已断开，正在重连…"}</div>}
         {plugin ? <PluginSessionView /> : state?.model ? <ChatView /> : (
           <div class="placeholder">
-            {state?.loading ? "加载中…" : state?.error ? <span class="error-text">{state.error}</span> : (
+            {state?.loading ? "加载中…" : state?.error ? (
+              <div>
+                <span class="error-text">{state.error}</span>
+                {/* 自动跟随打开新会话的重试已到期（session.ts 的 open）。 */}
+                {state.retry && <p><button class="btn" data-testid="open-retry" onClick={() => void open(state.id, true)}>重试</button></p>}
+              </div>
+            ) : (
               <div>
                 <p>从左侧选择一个会话，或新建会话。</p>
                 <button class="btn primary" onClick={() => overlay.set("new-session")}>新建会话</button>

@@ -11,7 +11,7 @@ import { PANE_PROTOCOL, type StreamCursor } from "@pi-pane/plugin-api";
 import { checkRequestSource } from "./origin.js";
 import { AssetStore, MAX_IMAGE_BYTES } from "./assets.js";
 import { BridgeBroker } from "./bridge.js";
-import { assert, PaneError } from "./errors.js";
+import { assert, PaneError, Relocated } from "./errors.js";
 import { Sessions, type SessionManagerOptions } from "./sessions.js";
 import type { PaneClaimResult, PaneSavedDraftsList } from "./web-api.js";
 import { expandPiPath, piHomeDir, PiStore } from "./store.js";
@@ -168,7 +168,9 @@ export class PaneServer {
   private error(res: ServerResponse, error: any): void {
     if (res.writableEnded) return;
     if (res.headersSent) { res.destroy(); return; }
-    sendJson(res, Number.isInteger(error.status) ? error.status : 500, { error: error.code ?? "internalError", message: error.status ? error.message : "服务端处理失败" });
+    // 冷启动换了会话 id 的控制错误（Relocated）：按原错误返回，只多带 sessionId。
+    const base = error instanceof Relocated ? error.original as any : error;
+    sendJson(res, Number.isInteger(base?.status) ? base.status : 500, { error: base?.code ?? "internalError", message: base?.status ? base.message : "服务端处理失败", ...(error instanceof Relocated ? { sessionId: error.sessionId } : {}) });
   }
   private assertAccepting(): void { assert(!this.stopping, "serverStopping", "服务端正在关闭", 503); }
   private async request(req: IncomingMessage, res: ServerResponse): Promise<void> {
