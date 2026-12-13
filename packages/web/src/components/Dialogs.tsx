@@ -174,7 +174,7 @@ export function ChoiceView() {
  * 提示的自动消失（普通提示和 info、warning 级的插件通知共用）。ms 为 null 时不自动消失。
  * 以下任一成立时暂停，都不成立时从剩余时间继续：鼠标在这条提示上、键盘焦点在这条提示里、页面在后台（document.hidden）、有弹窗打开（modalCount）。
  * 只按这些事件暂停，不检查提示是否被别的浮层盖住、是否滚出提示列的可见区：被侧栏浮层、补全列表、图片预览等盖住时照常计时
- * （有意的取舍，见 docs/development.md 的前端模块表）。提示出现时鼠标已在它的位置上，挂载时读一次 :hover 也算停在上面。
+ * （有意的取舍，见 docs/development.md 运行时约束的“提示列”）。提示出现时鼠标已在它的位置上、焦点已在它里面，挂载时读一次 :hover 和 activeElement 也算。
  * 返回值展开到提示的根元素上。
  */
 export function useAutoDismiss(ms: number | null, done: () => void) {
@@ -185,7 +185,8 @@ export function useAutoDismiss(ms: number | null, done: () => void) {
     const el = ref.current;
     if (ms === null || !el) return;
     const timer = pausableTimer(ms, done);
-    let focused = false;
+    // 监听在渲染之后才挂上：挂上之前鼠标已经移到提示上、焦点已经进入提示的，按当前状态算。
+    let focused = el.contains(document.activeElement);
     pointer.current = pointer.current || el.matches(":hover");
     update.current = () => {
       if (pointer.current || focused || document.hidden || modalCount.get() > 0) timer.pause(); else timer.resume();

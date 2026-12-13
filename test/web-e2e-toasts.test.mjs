@@ -780,9 +780,17 @@ test("#43 计时暂停（第三轮 4）：页面在后台时、焦点在提示�
   plugin().notify({ id: "focused", level: "info", title: "焦点停留的通知", nodeId: "uitest:session:a" });
   const focused = byId(page, "notification").filter({ hasText: "焦点停留的通知" });
   await focused.waitFor();
+  // 记下焦点的进出，失败时输出。
+  await page.evaluate(() => {
+    window.__focusLog = [];
+    const name = el => el ? (el.textContent || el.tagName).slice(0, 12) : "null";
+    document.addEventListener("focusin", e => window.__focusLog.push("in:" + name(e.target)), true);
+    document.addEventListener("focusout", e => window.__focusLog.push("out:" + name(e.target) + "→" + name(e.relatedTarget)), true);
+  });
   await focused.getByRole("button", { name: "打开" }).focus();
+  assert.ok(await focused.evaluate(el => el.contains(document.activeElement)), "焦点在通知的“打开”上");
   await page.waitForTimeout(6500);
-  assert.equal(await focused.count(), 1, "焦点在通知里时超过 5 秒仍在");
+  assert.equal(await focused.count(), 1, `焦点在通知里时超过 5 秒仍在（焦点记录 ${JSON.stringify(await page.evaluate(() => window.__focusLog))}）`);
   await page.evaluate(() => document.activeElement?.blur());
   const left = Date.now();
   await focused.waitFor({ state: "detached", timeout: 9000 });
