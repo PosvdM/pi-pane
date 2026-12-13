@@ -11,7 +11,11 @@ const isObject = (value: unknown): value is Record<string, unknown> => !!value &
 const isString = (value: unknown): value is string => typeof value === "string";
 const optionalString = (value: unknown) => value === undefined || isString(value);
 const isId = (value: unknown): value is string => isString(value) && value.length > 0;
-const isCursor = (value: unknown): value is string => isString(value) && value.length > 0 && value.length <= PANEL_CURSOR_MAX_LENGTH;
+/**
+ * 游标要经查询参数原样传回插件，必须是良构字符串：未配对的 UTF-16 代理项经 URL 编码会被换成 U+FFFD。
+ * `\p{Cs}` 在 u 模式下只匹配未配对的代理项，与 String.prototype.isWellFormed() 等价（server 的 lib 是 ES2023，没有它的类型）。
+ */
+const isCursor = (value: unknown): value is string => isString(value) && value.length > 0 && value.length <= PANEL_CURSOR_MAX_LENGTH && !/\p{Cs}/u.test(value);
 const isNumber = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
 const isAmount = (value: unknown): value is number => isNumber(value) && value >= 0;
 
@@ -62,7 +66,7 @@ export function checkPanelContent(raw: unknown, page?: PanelPage): PanelContent 
     invalid(Array.isArray(value.items), "items 不是数组");
     invalid(typeof value.hasMoreBefore === "boolean", "hasMoreBefore 不是布尔值");
     // 不带 beforeCursor 的 hasMoreBefore: true 来自不支持分页的插件（包括扩展之前的插件），浏览器只提示还有更早的条目。
-    invalid(value.beforeCursor === undefined || isCursor(value.beforeCursor), `beforeCursor 必须是 1–${PANEL_CURSOR_MAX_LENGTH} 个字符`);
+    invalid(value.beforeCursor === undefined || isCursor(value.beforeCursor), `beforeCursor 必须是 1–${PANEL_CURSOR_MAX_LENGTH} 个字符的良构字符串`);
     if (page) invalid(value.items.length <= page.limit, `加载更多时返回的条目超过 limit（${page.limit}）`);
     for (const item of value.items as unknown[]) {
       invalid(isObject(item) && isId(item.id) && isNumber(item.seq) && isString(item.badge) && isString(item.author)
