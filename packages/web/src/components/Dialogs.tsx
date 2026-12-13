@@ -170,46 +170,49 @@ export function ChoiceView() {
   );
 }
 
-/** 检查提示是否显示出来的间隔。 */
-const EXPOSE_CHECK_MS = 200;
-
 /**
- * 提示是否显示出来：在视口和提示列（父元素）的可见范围内露出至少 40px（不足 40px 高的提示整条露出），
- * 并且露出部分的中心经 document.elementFromPoint 取到提示本身，即没有被弹窗遮罩、输入框的补全列表等盖住。
- * 不用 IntersectionObserver 的 trackVisibility：它把相邻提示的阴影也算作遮挡，多条提示时只有画在最后的一条算显示出来。
- */
-function exposed(el: HTMLElement): boolean {
-  const r = el.getBoundingClientRect();
-  const clip = el.parentElement?.getBoundingClientRect();
-  const top = Math.max(r.top, clip?.top ?? 0, 0), bottom = Math.min(r.bottom, clip?.bottom ?? innerHeight, innerHeight);
-  const left = Math.max(r.left, clip?.left ?? 0, 0), right = Math.min(r.right, clip?.right ?? innerWidth, innerWidth);
-  if (right - left < 1 || bottom - top < Math.min(r.height, 40) - 1) return false;
-  const hit = document.elementFromPoint((left + right) / 2, (top + bottom) / 2);
-  return !!hit && el.contains(hit);
-}
-
-/**
- * 提示的自动消失（普通提示和 info、warning 级的插件通知共用）。ms 为 null 时不自动消失。计时只在提示显示出来（见 exposed）、
- * 鼠标不在提示上时进行，每 EXPOSE_CHECK_MS 检查一次：提示列太矮、提示被滚到可见区外、被盖住或鼠标停在上面时暂停，
- * 提示不会在用户看不到的时候消失。鼠标是否在提示上按 :hover 判断，提示出现时鼠标已在它的位置上也算停在上面。
+ * 提示的自动消失（普通提示和 info、warning 级的插件通知共用）。ms 为 null 时不自动消失。
+ * 以下任一成立时暂停，都不成立时从剩余时间继续：鼠标在这条提示上、键盘焦点在这条提示里、页面在后台（document.hidden）、有弹窗打开（modalCount）。
+ * 只按这些事件暂停，不检查提示是否被别的浮层盖住、是否滚出提示列的可见区：被侧栏浮层、补全列表、图片预览等盖住时照常计时
+ * （有意的取舍，见 docs/development.md 的前端模块表）。提示出现时鼠标已在它的位置上，挂载时读一次 :hover 也算停在上面。
  * 返回值展开到提示的根元素上。
  */
 export function useAutoDismiss(ms: number | null, done: () => void) {
   const ref = useRef<HTMLDivElement>(null);
-  const check = useRef<() => void>(() => {});
+  const update = useRef<() => void>(() => {});
+  const pointer = useRef(false);
   useEffect(() => {
     const el = ref.current;
     if (ms === null || !el) return;
     const timer = pausableTimer(ms, done);
-    check.current = () => { if (exposed(el) && !el.matches(":hover")) timer.resume(); else timer.pause(); };
-    check.current();
-    const poll = setInterval(() => check.current(), EXPOSE_CHECK_MS);
-    return () => { clearInterval(poll); check.current = () => {}; timer.cancel(); };
+    let focused = false;
+    pointer.current = pointer.current || el.matches(":hover");
+    update.current = () => {
+      if (pointer.current || focused || document.hidden || modalCount.get() > 0) timer.pause(); else timer.resume();
+    };
+    const onVisibility = () => update.current();
+    const onFocusIn = () => { focused = true; update.current(); };
+    const onFocusOut = (e: FocusEvent) => { if (!el.contains(e.relatedTarget as Node | null)) { focused = false; update.current(); } };
+    document.addEventListener("visibilitychange", onVisibility);
+    el.addEventListener("focusin", onFocusIn);
+    el.addEventListener("focusout", onFocusOut);
+    const offModal = modalCount.subscribe(() => update.current());
+    update.current();
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      el.removeEventListener("focusin", onFocusIn);
+      el.removeEventListener("focusout", onFocusOut);
+      offModal(); update.current = () => {}; timer.cancel();
+    };
   }, []);
-  return { ref, onMouseEnter: () => check.current(), onMouseLeave: () => check.current() };
+  return {
+    ref,
+    onMouseEnter: () => { pointer.current = true; update.current(); },
+    onMouseLeave: () => { pointer.current = false; update.current(); },
+  };
 }
 
-/** 弹窗挂载期间计入 modalCount（Modal 和 PluginDialogs.tsx 的 Shell 调用），提示列据此设为 inert。 */
+/** 弹窗挂载期间计入 modalCount（Modal 和 PluginDialogs.tsx 的 Shell 调用），提示列据此设为 inert，提示的自动消失暂停。 */
 export function useModalLayer() {
   useEffect(() => { modalCount.set((n) => n + 1); return () => modalCount.set((n) => n - 1); }, []);
 }
