@@ -1,20 +1,10 @@
 // timeline 面板：按插件给的顺序显示条目，向上加载更早的条目，新条目到达时按滚动位置决定是否跟随（plugin-api.md“面板”）。
-// 加载与刷新的规则在 lib/timeline.ts；条目正文经安全 Markdown 渲染，其余字段按纯文本显示。
+// 取数由 PanelView 的 PanelLoader 串行执行（lib/panel-loader.ts），规则在 lib/timeline.ts；本组件只显示、发起加载更多，并维护滚动位置。
+// 条目正文经安全 Markdown 渲染，其余字段按纯文本显示。
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { api } from "../lib/api.ts";
-import { pluginRequestSignal } from "../lib/plugin-ui.ts";
-import { TimelineController, type TimelineContent, type TimelineView } from "../lib/timeline.ts";
-import type { PanelContent, PanelSpec } from "../lib/types.ts";
+import type { PanelLoader, PanelLoaderView } from "../lib/panel-loader.ts";
+import type { NewItems, TimelineState } from "../lib/timeline.ts";
 import { Markdown } from "./Message.tsx";
-
-/** 面板内容的接口地址；page 只用于 timeline 加载更多。 */
-export function panelUrl(panel: PanelSpec, nodeId?: string, page?: { before: string; limit: number }): string {
-  const query = new URLSearchParams();
-  if (nodeId) query.set("nodeId", nodeId);
-  if (page) { query.set("before", page.before); query.set("limit", String(page.limit)); }
-  const text = query.toString();
-  return `/api/plugins/${encodeURIComponent(panel.source)}/panels/${encodeURIComponent(panel.id)}${text ? "?" + text : ""}`;
-}
 
 /** 能解析的时间按本地格式显示到分钟，否则原样显示。 */
 export function shortTime(value: string): string {
@@ -54,70 +44,61 @@ function restoreScroll(el: HTMLElement, mark: ScrollMark): void {
 }
 
 /**
- * latest 是 PanelView 不带 page 取到的最新一段，每次重新拉取都换一个对象。组件按面板和节点挂载（key），
- * 换面板或节点时状态重新开始。
+ * view.timeline 是控制器当前的显示状态。组件随 PanelView 按面板和节点挂载，换面板或节点时重新开始。
+ * 条目变化前（控制器通知时，DOM 还没更新）记下滚动位置，渲染后恢复。
  */
-export function TimelinePanel({ panel, nodeId, latest }: { panel: PanelSpec; nodeId?: string; latest: TimelineContent }) {
+export function TimelinePanel({ loader, view }: { loader: PanelLoader; view: PanelLoaderView }) {
   const scroller = useRef<HTMLDivElement>(null);
   // 下一次渲染后要恢复的滚动位置。渲染前多次变化时只记第一次：那时的 DOM 才是用户看到的样子。
   const mark = useRef<ScrollMark | "initial" | null>("initial");
-  const [unread, setUnread] = useState(0);
+  const [unread, setUnread] = useState<NewItems>({ count: 0, exact: true });
   const [flash, setFlash] = useState<string | null>(null);
   const live = useRef(true);
-  const changed = useRef<(next: TimelineView, added: number) => void>(() => {});
-  const [controller] = useState(() => new TimelineController(latest, async (page) => {
-    const value = await api<PanelContent>(panelUrl(panel, nodeId, page), undefined, pluginRequestSignal());
-    if (value.type !== "timeline") throw new Error("插件返回的内容不是 timeline");
-    return value;
-  }, (next, added) => changed.current(next, added)));
-  const [view, setView] = useState<TimelineView>(controller.view);
-  const shown = useRef(view.state);
-  changed.current = (next, added) => {
+  const shown = useRef<TimelineState | null>(view.timeline);
+
+  useLayoutEffect(() => loader.subscribe((next, added) => {
     // 只有条目变化才记滚动位置；只是“加载中”变化时不记，用户在等待期间滚动也以滚动后的位置为准。
-    if (next.state !== shown.current) {
-      shown.current = next.state;
+    if (next.timeline !== shown.current) {
+      shown.current = next.timeline;
       const el = scroller.current;
       if (el && mark.current === null) mark.current = markScroll(el);
     }
     const following = mark.current === null || mark.current === "initial" || mark.current.atBottom;
-    setView(next);
-    if (added && !following) setUnread((n) => n + added);
-  };
-  const applied = useRef(latest);
-
-  useEffect(() => () => { live.current = false; controller.dispose(); }, []);
-  useEffect(() => {
-    if (latest === applied.current) return;
-    applied.current = latest;
-    controller.setLatest(latest);
-  }, [latest]);
+    if (added?.count && !following) setUnread((n) => ({ count: n.count + added.count, exact: n.exact && added.exact }));
+  }), [loader]);
+  useEffect(() => () => { live.current = false; }, []);
 
   useLayoutEffect(() => {
     const el = scroller.current; const action = mark.current; mark.current = null;
     if (!el || !action) return;
     if (action === "initial") el.scrollTop = el.scrollHeight;
     else restoreScroll(el, action);
-    if (action === "initial" || action.atBottom) setUnread(0);
-  }, [view.state]);
+    if (action === "initial" || action.atBottom) setUnread({ count: 0, exact: true });
+  }, [view.timeline]);
 
   const atBottom = () => { const el = scroller.current; return !el || el.scrollHeight - el.scrollTop - el.clientHeight < STICK_PX; };
-  const toBottom = () => { const el = scroller.current; if (el) el.scrollTop = el.scrollHeight; setUnread(0); };
+  const clearUnread = () => setUnread({ count: 0, exact: true });
+  const toBottom = () => { const el = scroller.current; if (el) el.scrollTop = el.scrollHeight; clearUnread(); };
   const jump = (id: string) => {
     const target = scroller.current?.querySelector(`[data-item-id="${CSS.escape(id)}"]`);
     if (!target) return;
     target.scrollIntoView({ block: "center" }); setFlash(id);
     setTimeout(() => { if (live.current) setFlash((value) => value === id ? null : value); }, 1500);
   };
-  const { state, busy, error } = view;
+  const state = view.timeline;
+  if (!state) return null;
+  const { running, busy, error } = view;
+  const stale = error?.kind === "refresh";
   const loaded = new Set(state.items.map((item) => item.id));
 
   return (
     <div class="timeline-wrap">
-      <div class="timeline" ref={scroller} data-testid="timeline" onScroll={() => { if (unread && atBottom()) setUnread(0); }}>
+      <div class="timeline" ref={scroller} data-testid="timeline" onScroll={() => { if (unread.count && atBottom()) clearUnread(); }}>
         {state.before !== null && (
           <div class="timeline-more">
-            {error && <div class="error-text small" data-testid="timeline-more-error">加载失败：{error}</div>}
-            <button class="btn small-btn" data-testid="timeline-more" disabled={busy} onClick={() => controller.loadOlder()}>{busy ? "加载中…" : error ? "重试" : "加载更早的条目"}</button>
+            {error?.kind === "older" && <div class="error-text small" data-testid="timeline-more-error">加载失败：{error.message}</div>}
+            <button class="btn small-btn" data-testid="timeline-more" disabled={running || stale} title={stale ? "面板内容没有刷新，暂时不能加载" : undefined}
+              onClick={() => loader.loadOlder()}>{busy ? "加载中…" : error?.kind === "older" ? "重试" : "加载更早的条目"}</button>
           </div>
         )}
         {state.before === null && state.unpaged && <div class="timeline-more muted small" data-testid="timeline-unpaged">还有更早的条目，此插件不支持加载</div>}
@@ -142,7 +123,7 @@ export function TimelinePanel({ panel, nodeId, latest }: { panel: PanelSpec; nod
           </article>
         ))}
       </div>
-      {unread > 0 && <button class="btn small-btn tl-unread" data-testid="timeline-unread" onClick={toBottom}>{unread} 条新条目 ↓</button>}
+      {unread.count > 0 && <button class="btn small-btn tl-unread" data-testid="timeline-unread" onClick={toBottom}>{unread.count}{unread.exact ? "" : "+"} 条新条目 ↓</button>}
     </div>
   );
 }

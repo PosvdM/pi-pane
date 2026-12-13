@@ -1,14 +1,15 @@
 // 插件面板：按 PanelContent 的类型用内置组件渲染，内容按需拉取，收到 panelChanged 后重新拉取（plugin-api.md“面板”）。
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useState } from "preact/hooks";
 import { api } from "../lib/api.ts";
 import { openFromResult } from "../lib/navigate.ts";
-import { panelGeneration, panelKey, panelRevision, panelState, runAction } from "../lib/plugin-ui.ts";
+import { PanelLoader, panelUrl, type PanelLoaderView } from "../lib/panel-loader.ts";
+import { panelGeneration, panelKey, panelRevision, panelState, pluginRequestSignal, runAction } from "../lib/plugin-ui.ts";
 import { actionSpec, pluginName, plugins } from "../lib/plugins.ts";
 import { Store, useStore } from "../lib/store.ts";
 import type { PanelContent, PanelSpec, TreeNode } from "../lib/types.ts";
 import { Markdown } from "./Message.tsx";
 import { StepsPanel } from "./StepsPanel.tsx";
-import { panelUrl, TimelinePanel } from "./TimelinePanel.tsx";
+import { TimelinePanel } from "./TimelinePanel.tsx";
 
 /** 适用于节点的 node 面板：没有 appliesTo 时适用于该插件自己的全部节点。 */
 export function panelsFor(node: TreeNode, panels: PanelSpec[]): PanelSpec[] {
@@ -26,24 +27,25 @@ export function panelsFor(node: TreeNode, panels: PanelSpec[]): PanelSpec[] {
 /**
  * 行动作。结果带 openNodeId 时按发起时的导航代次打开（见 openFromResult）。
  * stale 表示面板重新拉取失败、显示的是旧内容：插件可能已撤下这一行或它的动作，按钮禁用，重新拉取成功后恢复。
+ * 已经打开的确认框或附带表单在提交时再核对一次（loader.allowsRow）：期间刷新失败或该行不再提供这个动作时不调用插件。
  */
-function RowActions({ source, panelId, rowId, nodeId, actions, stale }: { source: string; panelId: string; rowId: string; nodeId?: string; actions?: string[]; stale?: boolean }) {
+function RowActions({ loader, source, panelId, rowId, nodeId, actions, stale }: { loader: PanelLoader; source: string; panelId: string; rowId: string; nodeId?: string; actions?: string[]; stale?: boolean }) {
   const specs = (actions ?? []).map((id) => actionSpec(source, id)).filter((spec) => spec?.scope.includes("panelRow"));
   if (!specs.length) return null;
   return (
     <span class="row-actions" onClick={(e) => e.stopPropagation()}>
       {specs.map((spec) => <button key={spec!.id} class={"btn small-btn" + (spec!.danger ? " danger" : "")} data-testid="panel-row-action"
         disabled={stale} title={stale ? "面板内容没有刷新，暂时不能操作" : undefined}
-        onClick={() => void runAction(source, spec!.id, { type: "panelRow", panelId, rowId, ...(nodeId ? { nodeId } : {}) }, openFromResult())}>{spec!.title}</button>)}
+        onClick={() => void runAction(source, spec!.id, { type: "panelRow", panelId, rowId, ...(nodeId ? { nodeId } : {}) }, openFromResult(), () => loader.allowsRow(rowId, spec!.id))}>{spec!.title}</button>)}
     </span>
   );
 }
 
-export function PanelBody({ panel, nodeId, content, stale, onOpenNode }: { panel: PanelSpec; nodeId?: string; content: PanelContent; stale?: boolean; onOpenNode: (id: string) => void }) {
+function PanelBody({ panel, loader, view, content, onOpenNode }: { panel: PanelSpec; loader: PanelLoader; view: PanelLoaderView; content: PanelContent; onOpenNode: (id: string) => void }) {
+  const stale = view.error?.kind === "refresh";
   switch (content.type) {
     case "steps": return <StepsPanel content={content} onOpenNode={onOpenNode} />;
-    // 按面板和节点挂载：已加载的更早条目只属于这个面板和节点。
-    case "timeline": return <TimelinePanel key={panelKey(panel.source, panel.id) + "\u0000" + (nodeId ?? "")} panel={panel} nodeId={nodeId} latest={content} />;
+    case "timeline": return <TimelinePanel loader={loader} view={view} />;
     case "markdown": return <Markdown text={content.markdown} />;
     case "keyValue": return (
       <table class="kv panel-kv"><tbody>{content.rows.map((row, i) => <tr key={i}><th>{row.key}</th><td>{row.value}</td></tr>)}</tbody></table>
@@ -54,7 +56,7 @@ export function PanelBody({ panel, nodeId, content, stale, onOpenNode }: { panel
         <tbody>{content.rows.map((row) => (
           <tr key={row.rowId} class={row.nodeId ? "clickable" : ""} data-testid="panel-row" onClick={() => row.nodeId && onOpenNode(row.nodeId)}>
             {content.columns.map((c) => <td key={c.key}>{row.cells[c.key] ?? ""}</td>)}
-            <td><RowActions source={panel.source} panelId={panel.id} rowId={row.rowId} nodeId={row.nodeId} actions={row.actions} stale={stale} /></td>
+            <td><RowActions loader={loader} source={panel.source} panelId={panel.id} rowId={row.rowId} nodeId={row.nodeId} actions={row.actions} stale={stale} /></td>
           </tr>
         ))}</tbody>
       </table>
@@ -64,7 +66,7 @@ export function PanelBody({ panel, nodeId, content, stale, onOpenNode }: { panel
         <div key={item.id} class={"panel-item" + (item.nodeId ? " clickable" : "")} data-testid="panel-row" onClick={() => item.nodeId && onOpenNode(item.nodeId)}>
           <div class="panel-item-head"><span class="session-label">{item.title}</span>{item.badge && <span class="node-badge">{item.badge}</span>}</div>
           {item.subtitle && <div class="muted small">{item.subtitle}</div>}
-          <RowActions source={panel.source} panelId={panel.id} rowId={item.id} nodeId={item.nodeId} actions={item.actions} stale={stale} />
+          <RowActions loader={loader} source={panel.source} panelId={panel.id} rowId={item.id} nodeId={item.nodeId} actions={item.actions} stale={stale} />
         </div>
       ))}</div>
     );
@@ -74,29 +76,32 @@ export function PanelBody({ panel, nodeId, content, stale, onOpenNode }: { panel
 
 /**
  * 拉取并显示一个面板；面板修订号变化且影响本节点（或全部）、插件目录里的 PanelSpec.revision 变化，
- * 或连接重建（panelGeneration）时重新拉取。
- * 内容记下它属于哪个面板和节点：切换面板后、新内容到达前不显示旧面板的行，行动作也就不会带着新面板的 id 提交旧行。
- * 重新拉取失败时保留已显示的内容（timeline 已加载的更早条目不丢），在上方提示错误；列表和表格的行动作禁用到重新拉取成功。
+ * 或连接重建（panelGeneration）时重新拉取。每个面板和节点一个 PanelLoader（按 target 挂载），所有请求由它串行发出，
+ * 多次变化合并成一次重新拉取。换面板或节点就换一个实例，旧实例失效、不再发请求，新面板的内容到达前不显示旧面板的行。
+ * 重新拉取失败时保留已显示的内容（timeline 已加载的更早条目不丢），在上方提示错误和“重试”；列表和表格的行动作禁用到重新拉取成功。
  */
 export function PanelView({ panel, nodeId, onOpenNode }: { panel: PanelSpec; nodeId?: string; onOpenNode: (id: string) => void }) {
-  const key = panelKey(panel.source, panel.id);
-  const state = useStore(panelState)[key];
-  const target = key + "\u0000" + (nodeId ?? "");
-  const [content, setContent] = useState<{ target: string; value: PanelContent } | null>(null);
-  const [error, setError] = useState<{ target: string; message: string } | null>(null);
+  const target = panelKey(panel.source, panel.id) + "\u0000" + (nodeId ?? "");
+  return <LoadedPanel key={target} target={target} panel={panel} nodeId={nodeId} onOpenNode={onOpenNode} />;
+}
+
+function LoadedPanel({ target, panel, nodeId, onOpenNode }: { target: string; panel: PanelSpec; nodeId?: string; onOpenNode: (id: string) => void }) {
+  const state = useStore(panelState)[panelKey(panel.source, panel.id)];
   // 只影响其他节点的变更不改变本节点的修订号，不触发重新拉取。
   const revision = panelRevision(state, nodeId);
   const generation = useStore(panelGeneration);
-  useEffect(() => {
-    let live = true;
-    api<PanelContent>(panelUrl(panel, nodeId))
-      .then((value) => { if (live) { setContent({ target, value }); setError(null); } })
-      .catch((e) => { if (live) setError({ target, message: (e as Error).message }); });
-    return () => { live = false; };
-  }, [target, revision, panel.revision, generation]);
-  const failed = error?.target === target ? <div class="error-text" data-testid="panel-error">{error.message}</div> : null;
-  if (content?.target !== target) return failed ?? <div class="muted" data-testid="panel-loading">加载中…</div>;
-  return <>{failed}<PanelBody panel={panel} nodeId={nodeId} content={content.value} stale={!!failed} onOpenNode={onOpenNode} /></>;
+  const [loader] = useState(() => new PanelLoader(target, (page) => api<PanelContent>(panelUrl(panel, nodeId, page), undefined, pluginRequestSignal())));
+  const [view, setView] = useState(loader.view);
+  useLayoutEffect(() => loader.subscribe((next) => setView(next)), [loader]);
+  useEffect(() => () => loader.dispose(), [loader]);
+  useEffect(() => { loader.refresh(); }, [revision, panel.revision, generation]);
+  const failed = view.error?.kind === "refresh" ? (
+    <div class="error-text" data-testid="panel-error"><span data-testid="panel-error-text">{view.error.message}</span>
+      {" "}<button class="btn small-btn" data-testid="panel-retry" disabled={view.running} onClick={() => loader.refresh()}>重试</button>
+    </div>
+  ) : null;
+  if (!view.content) return failed ?? <div class="muted" data-testid="panel-loading">加载中…</div>;
+  return <>{failed}<PanelBody panel={panel} loader={loader} view={view} content={view.content} onOpenNode={onOpenNode} /></>;
 }
 
 /** 面板角标：panelChanged 带来的值优先，否则用 PanelSpec 的初始值。 */
