@@ -24,7 +24,10 @@ export default function createPlugin() {
   let panelRevision = 1;
   // 会议进度（steps）和讨论板（timeline）：control.meeting() 加入节点后适用。
   let steps = { type: "steps", title: "评审会议", steps: [], progress: { current: 0, total: 3 } };
-  const board = { items: [], pageSize: 5, mode: "ok", calls: [], release: undefined };
+  // legacy 为 true 时像扩展之前的插件：有更早的条目也不给 beforeCursor。
+  const board = { items: [], pageSize: 5, mode: "ok", calls: [], release: undefined, legacy: false };
+  // failList 为 true 时列表面板 uitest.checklist 的拉取失败。
+  let failList = false;
   const cursorOf = (id) => "游标/" + Buffer.from(id).toString("base64");
   const boardPage = (page) => {
     let pool = board.items;
@@ -35,7 +38,7 @@ export default function createPlugin() {
     }
     const items = pool.slice(-(page?.limit ?? board.pageSize));
     const more = pool.length > items.length;
-    return { type: "timeline", items: structuredClone(items), hasMoreBefore: more, ...(more ? { beforeCursor: cursorOf(items[0].id) } : {}) };
+    return { type: "timeline", items: structuredClone(items), hasMoreBefore: more, ...(more && !board.legacy ? { beforeCursor: cursorOf(items[0].id) } : {}) };
   };
 
   const node = (id, extra) => ({ id, source: "uitest", kind: "session", parentId: null, title: id, status: "idle", availability: "online",
@@ -132,6 +135,12 @@ export default function createPlugin() {
       }
       if (notify) ctx.panelChanged({ panelId: "uitest.timeline", revision: ++panelRevision, nodeId: "uitest:resource:board" });
     },
+    /** 在讨论板最前面补录 n 条更早的条目（id 为 early-1…），不推送 panelChanged。 */
+    boardPrepend(n, { extra = {} } = {}) {
+      const early = Array.from({ length: n }, (_, i) => ({ id: "early-" + (i + 1), seq: i - n, badge: "补录", author: "书记", markdown: "补录 " + (i + 1), time: new Date(Date.UTC(2025, 11, 31, 0, i)).toISOString(), ...extra }));
+      board.items.unshift(...early);
+    },
+    setFailList(value) { failList = value; },
     releaseSlow() { slowRelease?.(); },
     /** 下一次取快照失败的次数（模拟后台离线）。 */
     failSnapshots: 0,
@@ -242,6 +251,7 @@ export default function createPlugin() {
         }
         if (panelId === "uitest.detail") return { type: "keyValue", rows: [{ key: "节点", value: nodeId ?? "" }, { key: "状态", value: nodes.get(nodeId)?.status ?? "" }] };
         if (panelId === "uitest.board") return { type: "list", items: [{ id: "row1", title: "看板条目", nodeId: "uitest:session:a", actions: ["uitest.retry"] }] };
+        if (panelId === "uitest.checklist" && failList) throw new Error("清单服务不可用");
         if (panelId === "uitest.checklist") return { type: "list", items: [{ id: "row1", title: "清单条目", actions: ["uitest.retry"] }] };
         if (panelId === "uitest.main") return { type: "keyValue", rows: [{ key: "主会话", value: nodeId ?? "" }] };
         return { type: "hologram", frames: [] };

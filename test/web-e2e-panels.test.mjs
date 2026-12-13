@@ -74,7 +74,7 @@ const atBottom = (page) => page.evaluate(() => { const el = document.querySelect
 const ids = (page) => byId(page, "timeline-item").evaluateAll((list) => list.map((el) => el.dataset.itemId));
 const seqOf = (id) => Number(id.slice("entry-".length));
 
-test("timeline 面板：首页、向上加载更多、滚动保持、新条目跟随与提示、接不上时重新开始、加载中来新条目、插件报错、超时、只刷新受影响的节点", { timeout: 180_000 }, async (t) => {
+test("timeline 面板：首页、向上加载更多、滚动保持、新条目跟随与提示、刷新时重读已加载的范围、加载中来新条目、插件报错、超时、只刷新受影响的节点", { timeout: 180_000 }, async (t) => {
   const s = await setup(t, say, options); if (!s) return;
   const { page } = s;
   await page.setViewportSize({ width: 1280, height: 600 });
@@ -136,25 +136,34 @@ test("timeline 面板：首页、向上加载更多、滚动保持、新条目�
   await sleep(500);
   assert.equal(board.calls.length, calls);
 
-  // 一次来了超过一页的新条目：最新一段接不上，丢掉更早的条目，从最新一段重新开始。
+  // 一次来了超过一页的新条目：重读已加载的范围，更早的条目都还在，在底部时跟随。
   await byId(page, "timeline").evaluate((el) => { el.scrollTop = el.scrollHeight; });
   plugin().boardAdd(10);
   await page.locator('[data-item-id="entry-73"]').waitFor();
-  await until(async () => (await ids(page)).length === 5, 5000);
-  assert.deepEqual(await ids(page), ["entry-69", "entry-70", "entry-71", "entry-72", "entry-73"]);
+  list = await ids(page);
+  assert.equal(list.length, 73); assert.equal(new Set(list).size, 73);
+  assert.deepEqual(list.map(seqOf), [...list.map(seqOf)].sort((a, b) => a - b));
+  await until(() => atBottom(page), 5000);
 
-  // 加载中来新条目：新条目先显示，加载结果到达后按 id 合并，不重复。
+  // 重新打开节点：从最新一段开始。
+  await node(page, "uitest:session:a").click();
+  await page.getByText("开始任务甲").waitFor();
+  await node(page, "uitest:resource:board").click();
+  await until(async () => (await ids(page)).join() === "entry-69,entry-70,entry-71,entry-72,entry-73", 5000);
+
+  // 加载中来新条目：加载和刷新串行执行，加载结果应用后再刷新，结果不重复、不倒序。
   board.mode = "hold";
   await byId(page, "timeline-more").click();
   await byId(page, "timeline-more").filter({ hasText: "加载中…" }).waitFor();
   assert.ok(await byId(page, "timeline-more").isDisabled());
   plugin().boardAdd(1);
-  await page.locator('[data-item-id="entry-74"]').waitFor();
-  assert.equal((await ids(page)).length, 6);
+  await sleep(500);
+  assert.equal(await page.locator('[data-item-id="entry-74"]').count(), 0, "加载中先不应用最新一段");
   board.mode = "ok"; board.release();
-  await page.locator('[data-item-id="entry-19"]').waitFor({ state: "attached" });
+  await page.locator('[data-item-id="entry-74"]').waitFor({ state: "attached" });
+  await until(async () => (await ids(page)).length === 56, 5000);
   list = await ids(page);
-  assert.equal(list.length, 56); assert.equal(new Set(list).size, list.length);
+  assert.equal(list[0], "entry-19"); assert.equal(new Set(list).size, list.length);
   assert.deepEqual(list.map(seqOf), [...list.map(seqOf)].sort((a, b) => a - b));
 
   // 插件报错：保留已加载的条目，显示错误和“重试”。
@@ -179,4 +188,124 @@ test("timeline 面板：首页、向上加载更多、滚动保持、新条目�
   assert.equal(await byId(page, "timeline-more-error").count(), 0);
   list = await ids(page);
   assert.equal(list.length, 74); assert.equal(new Set(list).size, 74);
+});
+
+test("timeline 面板：不支持分页的插件（没有 beforeCursor）的首页正常显示，只提示还有更早的条目", { timeout: 120_000 }, async (t) => {
+  const s = await setup(t, say, options); if (!s) return;
+  const { page } = s;
+  await node(page, "uitest:session:a").waitFor();
+  const board = plugin().board;
+  board.legacy = true;
+  plugin().boardAdd(8, { notify: false });
+  plugin().meeting();
+  await node(page, "uitest:resource:board").click();
+  await byId(page, "timeline-unpaged").waitFor();
+  assert.deepEqual(await ids(page), ["entry-4", "entry-5", "entry-6", "entry-7", "entry-8"]);
+  assert.equal(await byId(page, "timeline-more").count(), 0);
+  assert.equal(await byId(page, "panel-error").count(), 0);
+  assert.equal(board.calls.filter(Boolean).length, 0, "没有游标时不发分页请求");
+  // 插件开始给游标：同一首条的刷新带来游标，可以加载更早的条目。
+  board.legacy = false;
+  plugin().touchPanel("uitest.timeline", "uitest:resource:board");
+  await byId(page, "timeline-more").click();
+  await page.locator('[data-item-id="entry-1"]').waitFor({ state: "attached" });
+  assert.equal(await byId(page, "timeline-unpaged").count(), 0);
+  assert.equal((await ids(page)).length, 8);
+});
+
+test("timeline 面板：同一分页边界补录后可以继续加载；已加载的历史条目被更正、删除、换位后，刷新显示插件当前的内容", { timeout: 120_000 }, async (t) => {
+  const s = await setup(t, say, options); if (!s) return;
+  const { page } = s;
+  await node(page, "uitest:session:a").waitFor();
+  const board = plugin().board;
+  plugin().boardAdd(5, { notify: false });
+  plugin().meeting();
+  await node(page, "uitest:resource:board").click();
+  await until(async () => (await ids(page)).length === 5, 5000);
+  assert.equal(await byId(page, "timeline-more").count(), 0, "最新一段就是全部条目");
+  // 补录 3 条更早的条目：最新一段的首条不变，但带上了游标。
+  plugin().boardPrepend(3);
+  plugin().touchPanel("uitest.timeline", "uitest:resource:board");
+  await byId(page, "timeline-more").click();
+  await page.locator('[data-item-id="early-1"]').waitFor({ state: "attached" });
+  assert.deepEqual(await ids(page), ["early-1", "early-2", "early-3", "entry-1", "entry-2", "entry-3", "entry-4", "entry-5"]);
+  // 更正已加载的历史：early-1 加附注，删掉 early-2，entry-1 和 entry-2 换位。
+  board.items.find((x) => x.id === "early-1").note = "已被合并";
+  board.items.splice(board.items.findIndex((x) => x.id === "early-2"), 1);
+  const a = board.items.findIndex((x) => x.id === "entry-1");
+  [board.items[a], board.items[a + 1]] = [board.items[a + 1], board.items[a]];
+  plugin().touchPanel("uitest.timeline", "uitest:resource:board");
+  await page.locator('[data-item-id="early-1"] [data-testid="timeline-note"]').filter({ hasText: "已被合并" }).waitFor();
+  await until(async () => (await ids(page)).join() === board.items.map((x) => x.id).join(), 5000);
+  assert.equal(await page.locator('[data-item-id="early-2"]').count(), 0);
+});
+
+test("timeline 面板：条目不满一屏时加载更早的条目，原来看到的条目不移动", { timeout: 120_000 }, async (t) => {
+  const s = await setup(t, say, options); if (!s) return;
+  const { page } = s;
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await node(page, "uitest:session:a").waitFor();
+  const board = plugin().board;
+  board.pageSize = 2;
+  plugin().boardAdd(40, { notify: false, extra: { markdown: "短" } });
+  plugin().meeting();
+  await node(page, "uitest:resource:board").click();
+  await until(async () => (await ids(page)).length === 2, 5000);
+  assert.ok(await byId(page, "timeline").evaluate((el) => el.scrollHeight <= el.clientHeight), "首页不满一屏");
+  const anchor = await offsetOf(page, "entry-39");
+  await byId(page, "timeline-more").click();
+  await page.locator('[data-item-id="entry-1"]').waitFor({ state: "attached" });
+  assert.ok(await byId(page, "timeline").evaluate((el) => el.scrollHeight > el.clientHeight), "加载后超过一屏");
+  assert.ok(Math.abs(await offsetOf(page, "entry-39") - anchor) < 3, "原来看到的条目不移动");
+});
+
+test("timeline 面板：加载更多的结果和新的最新一段几乎同时到达时，阅读位置不跳", { timeout: 120_000 }, async (t) => {
+  const s = await setup(t, say, options); if (!s) return;
+  const { page } = s;
+  await page.setViewportSize({ width: 1280, height: 600 });
+  await node(page, "uitest:session:a").waitFor();
+  plugin().boardAdd(60, { notify: false });
+  plugin().meeting();
+  await node(page, "uitest:resource:board").click();
+  await until(async () => (await ids(page)).length === 5, 5000);
+  // 拦住加载更多和随后的最新一段，拿到两份响应后同时放行。
+  const held = []; let holding = true;
+  await page.route(/\/panels\/uitest\.timeline/, (route) => { if (holding) held.push(route); else void route.continue(); });
+  await byId(page, "timeline").evaluate((el) => { el.scrollTop = 0; });
+  const anchor = await offsetOf(page, "entry-56");
+  await byId(page, "timeline-more").click();
+  await until(() => held.length === 1, 5000);
+  plugin().boardAdd(1);
+  await until(() => held.length === 2, 5000);
+  holding = false;
+  const [older, latest] = held;
+  assert.match(older.request().url(), /before=/); assert.doesNotMatch(latest.request().url(), /before=/);
+  const responses = await Promise.all(held.map((route) => route.fetch()));
+  await Promise.all([latest.fulfill({ response: responses[1] }), older.fulfill({ response: responses[0] })]);
+  await page.locator('[data-item-id="entry-61"]').waitFor({ state: "attached" });
+  await page.locator('[data-item-id="entry-6"]').waitFor({ state: "attached" });
+  await sleep(300);
+  assert.ok(Math.abs(await offsetOf(page, "entry-56") - anchor) < 3, "原来看到的条目不移动");
+  await byId(page, "timeline-unread").filter({ hasText: "1 条新条目" }).waitFor();
+});
+
+test("列表面板重新拉取失败后，保留的旧行不能再提交行动作，重新拉取成功后恢复", { timeout: 120_000 }, async (t) => {
+  const s = await setup(t, say, options); if (!s) return;
+  const { page } = s;
+  await node(page, "uitest:session:a").click();
+  await byId(page, "node-panel").waitFor();
+  await byId(page, "panel-tab").filter({ hasText: "任务清单" }).click();
+  const panel = page.locator('[data-testid="node-panel"][data-panel-id="uitest.checklist"]');
+  const action = panel.locator('[data-testid="panel-row-action"]');
+  await action.waitFor();
+  assert.equal(await action.isDisabled(), false);
+  plugin().setFailList(true);
+  plugin().touchPanel("uitest.checklist");
+  await panel.locator('[data-testid="panel-error"]').filter({ hasText: "清单服务不可用" }).waitFor();
+  assert.equal(await panel.locator('[data-testid="panel-row"]').count(), 1, "保留已显示的行");
+  assert.ok(await action.isDisabled(), "旧行的动作禁用");
+  plugin().setFailList(false);
+  plugin().touchPanel("uitest.checklist");
+  await panel.locator('[data-testid="panel-error"]').waitFor({ state: "detached" });
+  assert.equal(await action.isDisabled(), false);
 });
